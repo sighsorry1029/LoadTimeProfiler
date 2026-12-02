@@ -11,7 +11,7 @@ Examples:
 #>
 param(
     [ValidateSet('Debug', 'Release')]
-    [string]$Configuration = 'Release',
+    [string]$Configuration = 'Debug',
     [string]$AssemblyPath,
     [string]$BepInExPath,
     [string]$CorlibPath,

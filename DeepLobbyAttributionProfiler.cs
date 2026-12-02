@@ -325,8 +325,8 @@ internal static class DeepLobbyAttributionProfiler
     private static Dictionary<MethodBase, string> BuildTargetLabels()
     {
         Dictionary<MethodBase, string> targets = new();
-        AddTarget(targets, typeof(ObjectDB), nameof(ObjectDB.Awake), ObjectDbLabel);
-        AddTarget(targets, typeof(ZNetScene), nameof(ZNetScene.Awake), ZNetSceneLabel);
+        AddTarget(targets, typeof(ObjectDB), "Awake", ObjectDbLabel);
+        AddTarget(targets, typeof(ZNetScene), "Awake", ZNetSceneLabel);
         return targets;
     }
 

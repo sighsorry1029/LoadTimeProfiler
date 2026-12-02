@@ -164,6 +164,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 yield return new WaitForSecondsRealtime(0.25f);
             } while (Time.realtimeSinceStartup < deadline);
             Record("normal client lifecycle completes Start To Lobby report", startupReport != null);
+            CheckOriginalGameCsvAndTimeout();
         }
         else Record("disabled profiling creates no report", ReportFiles().Length == 0);
 
@@ -916,6 +917,66 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         finally { logger.LogEvent -= OnManualLog; }
         Record(stage + ": Manual levels including None/unknown/mixed and formatting obey " +
             (groups.HasValue ? GroupsText(groups.Value) : shutUpConflictFixture ? "conflict pass-through" : "unmapped pass-through"), passed);
+    }
+
+    private void CheckOriginalGameCsvAndTimeout()
+    {
+        // Use a separate native TextAsset and an uninitialized localization object:
+        // never alter the live game's translations or construct another singleton.
+        Type localizationType = AccessTools.TypeByName("Localization");
+        object localization = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(localizationType);
+        var translations = new Dictionary<string, string>();
+        AccessTools.Field(localizationType, "m_translations").SetValue(localization, translations);
+        MethodInfo loadCsv = AccessTools.Method(localizationType, "LoadCSV", new[] { typeof(TextAsset), typeof(string) });
+        Record("original game: CSV cache hooks are installed",
+            Harmony.GetPatchInfo(loadCsv).Owners.Contains("sighsorry.LoadTimeProfiler.startup-acceleration"));
+        TextAsset csv = new TextAsset("KEY,English,Ukrainian\nltp_quote,\"Say \"\"hi\"\", please\",\"Words \"\"UA\"\", here\"\nltp_fallback,English fallback,\n");
+        try
+        {
+            bool loaded = (bool)loadCsv.Invoke(localization, new object[] { csv, "English" });
+            Record("original game: CSV first load preserves escaped quotes and commas",
+                loaded && translations["ltp_quote"] == "Say \"hi\", please");
+            translations["ltp_quote"] = "changed between loads";
+            Record("original game: cached CSV reload restores the same parsed text",
+                (bool)loadCsv.Invoke(localization, new object[] { csv, "English" }) &&
+                translations["ltp_quote"] == "Say \"hi\", please");
+            Record("original game: another language preserves quotes and English fallback",
+                (bool)loadCsv.Invoke(localization, new object[] { csv, "Ukrainian" }) &&
+                translations["ltp_quote"] == "Words \"UA\", here" && translations["ltp_fallback"] == "English fallback");
+            Record("original game: switching back replays the correct language",
+                (bool)loadCsv.Invoke(localization, new object[] { csv, "English" }) &&
+                translations["ltp_quote"] == "Say \"hi\", please");
+            Record("original game: missing CSV language fails without replacing translations",
+                !(bool)loadCsv.Invoke(localization, new object[] { csv, "MissingLanguage" }) &&
+                translations["ltp_quote"] == "Say \"hi\", please");
+        }
+        finally { UnityEngine.Object.Destroy(csv); }
+
+        Type rpcType = AccessTools.TypeByName("ZRpc");
+        MethodInfo setLongTimeout = AccessTools.Method(rpcType, "SetLongTimeout", new[] { typeof(bool) });
+        FieldInfo timeout = AccessTools.Field(rpcType, "m_timeout");
+        FieldInfo configured = AccessTools.Field(patcherType, "<ConnectionTimeoutSeconds>k__BackingField");
+        object originalTimeout = timeout.GetValue(null);
+        object originalSetting = configured.GetValue(null);
+        Record("original game: timeout hook is installed",
+            Harmony.GetPatchInfo(setLongTimeout).Owners.Contains("sighsorry.LoadTimeProfiler.connection-stability"));
+        try
+        {
+            foreach (float floor in new[] { 0f, 10f, 120f, 180f })
+            {
+                configured.SetValue(null, floor);
+                setLongTimeout.Invoke(null, new object[] { false });
+                bool normal = (float)timeout.GetValue(null) == Math.Max(30f, floor);
+                setLongTimeout.Invoke(null, new object[] { true });
+                Record("original game: both ZRpc timeout branches respect floor " + floor,
+                    normal && (float)timeout.GetValue(null) == Math.Max(90f, floor));
+            }
+        }
+        finally
+        {
+            configured.SetValue(null, originalSetting);
+            timeout.SetValue(null, originalTimeout);
+        }
     }
 
     private IEnumerator CheckUnity(string stage)

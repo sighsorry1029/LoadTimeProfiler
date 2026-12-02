@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.3
+
+- Shortened the README and clarified where to find timing reports, how to read them, and which settings to use alongside other mods.
+- Included startup times from six setups on the author's modpack comparing Fast Asset Bundle Loader, StartupAccelerator, and LocalizationCache.
+- Updated the required Valheim BepInEx pack to `denikson-BepInExPack_Valheim-5.4.2360`.
+
+## 1.3.2
+
+- Updated the build and test paths for Valheim 1.0.7 to compile against the original game assemblies instead of an older publicized `assembly_valheim` reference.
+- Preserved the existing Harmony targets and timing boundaries after validating their signatures and access levels against the 1.0.7 client and dedicated-server assemblies.
+- Documented that Start To Lobby ends at `FejdStartup.Start`; Valheim 1.0 intro playback and later menu interaction readiness remain outside that measurement.
+- Added native regression coverage for the 1.0 CSV escaped-quote behavior, language-specific cache replay and fallback, plus both `ZRpc.SetLongTimeout` branches across disabled and raised timeout floors.
+- Updated the Thunderstore dependency to `denikson-BepInExPack_Valheim-5.4.2350` and aligned test defaults with the installed game runtime.
+
 ## 1.3.1
 
 - Added optional normal-list integration with compatible sighsorry.ConfigManager builds, including four independent log checkboxes per loaded mod, validated edits to the same cfg, and restart-required startup options. The updated ConfigManager edits numeric values inline and caches static checkbox metadata and labels.

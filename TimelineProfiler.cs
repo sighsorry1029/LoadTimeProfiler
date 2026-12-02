@@ -367,6 +367,10 @@ internal static class TimelineProfiler
         builder.AppendLine($"=== {snapshot.Name} ===");
         builder.AppendLine($"Result: {snapshot.Result}");
         builder.Append("Total: ").AppendLine(FormatDuration(snapshot.TotalMilliseconds));
+        if (snapshot.Session == ProfileSession.Startup && snapshot.Name == "Start To Lobby")
+        {
+            builder.AppendLine("Scope: Patcher.Patch to FejdStartup.Start completion; excludes later intro playback and menu interaction readiness.");
+        }
         builder.Append("Logging at start: ").AppendLine(snapshot.StartSettings?.Logging.Description ?? "unavailable");
         builder.Append("Logging at end: ").AppendLine(snapshot.EndSettings?.Logging.Description ?? "unavailable");
         builder.Append("Logging hooks at start: ").AppendLine(snapshot.StartHooks);

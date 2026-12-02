@@ -18,7 +18,7 @@ Examples:
   ./tests/RunUnitySmoke.ps1 -EnableConfigAutoReload -DisableStartupFeatures
   ./tests/RunUnitySmoke.ps1 -DedicatedRuntime -GameExecutable D:/path/to/valheim_server.exe -LoaderDirectory C:/path/to/Valheim -EnableConfigAutoReload
 
-Uses the existing Release DLL by default and only compiles the probe. The
+Uses the existing Debug DLL by default and only compiles the probe. The
 default mode enables profiling, startup acceleration and timeout protection.
 The second mode disables those features while keeping independent log policies.
 Both modes use two same-name plugin fixtures with different GUIDs. Initial
@@ -42,7 +42,7 @@ param(
     [string]$ConfigManagerAssemblyPath,
     [string]$GameExecutable = 'C:/Program Files (x86)/Steam/steamapps/common/Valheim/valheim.exe',
     [string]$LoaderDirectory,
-    [string]$BepInExCorePath = (Join-Path $env:APPDATA 'com.kesomannen.gale/valheim/profiles/worldtest/BepInEx/core'),
+    [string]$BepInExCorePath = 'C:/Program Files (x86)/Steam/steamapps/common/Valheim/BepInEx/core',
     [ValidateRange(10, 180)]
     [int]$TimeoutSeconds = 120,
     [switch]$PrepareOnly,
@@ -58,7 +58,7 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
 }
 $GameExecutable = (Resolve-Path -LiteralPath $GameExecutable).Path
 $BepInExCorePath = (Resolve-Path -LiteralPath $BepInExCorePath).Path
-if (-not $AssemblyPath) { $AssemblyPath = Join-Path $PSScriptRoot '../bin/Release/LoadTimeProfiler.dll' }
+if (-not $AssemblyPath) { $AssemblyPath = Join-Path $PSScriptRoot '../bin/Debug/LoadTimeProfiler.dll' }
 $AssemblyPath = (Resolve-Path -LiteralPath $AssemblyPath).Path
 if ($ConfigManagerAssemblyPath) {
     $ConfigManagerAssemblyPath = (Resolve-Path -LiteralPath $ConfigManagerAssemblyPath).Path
@@ -151,8 +151,8 @@ $projectPath = Join-Path $PSScriptRoot '../LoadTimeProfiler.csproj'
 $propertyJson = & dotnet msbuild $projectPath -nologo '-getProperty:MSBuildToolsPath,TargetFrameworkVersion'
 if ($LASTEXITCODE -ne 0) { throw 'Could not evaluate compiler paths.' }
 $properties = ($propertyJson -join [Environment]::NewLine | ConvertFrom-Json).Properties
-# The product may be built against publicized reference assemblies. Runtime
-# assets come only from the installed game's normal data directory junction.
+# Product references and runtime assets use the original game assemblies.
+# Runtime assets come only from the installed game's normal data directory junction.
 # Never run the main project's deployment/package targets from this runner.
 [IO.File]::Copy($AssemblyPath, (Join-Path $patchers 'LoadTimeProfiler.dll'))
 $managerCopyPath = $null
@@ -161,15 +161,14 @@ if ($ConfigManagerAssemblyPath) {
     [IO.File]::Copy($ConfigManagerAssemblyPath, $managerCopyPath)
 }
 
-$framework = Join-Path ${env:ProgramFiles(x86)} 'Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8'
 $managed = Join-Path $game ($gameName + '_Data/Managed')
 $compiler = Join-Path $properties.MSBuildToolsPath 'Roslyn/bincore/csc.dll'
 $probePath = Join-Path $plugins 'LoadTimeProfiler.UnitySmokeProbe.dll'
 $references = @(
-    (Join-Path $framework 'mscorlib.dll'),
-    (Join-Path $framework 'System.dll'),
-    (Join-Path $framework 'System.Core.dll'),
-    (Join-Path $framework 'Facades/netstandard.dll'),
+    (Join-Path $managed 'mscorlib.dll'),
+    (Join-Path $managed 'System.dll'),
+    (Join-Path $managed 'System.Core.dll'),
+    (Join-Path $managed 'netstandard.dll'),
     (Join-Path $core 'BepInEx.dll'),
     (Join-Path $core '0Harmony.dll'),
     (Join-Path $managed 'UnityEngine.dll'),

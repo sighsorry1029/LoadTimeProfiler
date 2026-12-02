@@ -26,9 +26,7 @@ internal static class RegressionTests
         AppDomain.CurrentDomain.AssemblyResolve += (_, request) =>
         {
             string name = new AssemblyName(request.Name).Name;
-            if (name == "assembly_valheim")
-                return Assembly.LoadFrom(Path.Combine(args[3], "assembly_valheim_publicized.dll"));
-            foreach (string directory in new[] { args[1], args[2], args[3] })
+            foreach (string directory in new[] { args[1], args[2] })
             {
                 string path = Path.Combine(directory, name + ".dll");
                 if (File.Exists(path)) return Assembly.LoadFrom(path);
@@ -36,7 +34,7 @@ internal static class RegressionTests
             return null;
         };
         product = Assembly.LoadFrom(args[0]);
-        scratch = args[4];
+        scratch = args[3];
         InitializePaths();
         Run("automatic saves and repeated cleanup", AutomaticSaves);
         Run("explicit save remains immediate", ExplicitSave);

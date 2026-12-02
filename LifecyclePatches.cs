@@ -152,47 +152,49 @@ internal static class LifecyclePatches
     {
         List<LifecycleTarget> targets = new();
 
-        Add(targets, typeof(FejdStartup), nameof(FejdStartup.Awake), "FejdStartup.Awake", startup: true);
-        Add(targets, typeof(FejdStartup), nameof(FejdStartup.SetupGui), "FejdStartup.SetupGui", startup: true);
-        Add(targets, typeof(FejdStartup), nameof(FejdStartup.SetupObjectDB), "FejdStartup.SetupObjectDB", startup: true);
-        Add(targets, typeof(FejdStartup), nameof(FejdStartup.Start), "FejdStartup.Start", startup: true, completesStartup: true);
+        // Unity messages and private game hooks are resolved against original assemblies.
+        // nameof cannot access those private members through an unmodified reference DLL.
+        Add(targets, typeof(FejdStartup), "Awake", "FejdStartup.Awake", startup: true);
+        Add(targets, typeof(FejdStartup), "SetupGui", "FejdStartup.SetupGui", startup: true);
+        Add(targets, typeof(FejdStartup), "SetupObjectDB", "FejdStartup.SetupObjectDB", startup: true);
+        Add(targets, typeof(FejdStartup), "Start", "FejdStartup.Start", startup: true, completesStartup: true);
 
         Add(
             targets,
             typeof(FejdStartup),
-            nameof(FejdStartup.TransitionToMainScene),
+            "TransitionToMainScene",
             "FejdStartup.TransitionToMainScene",
             connection: true,
             beginsConnection: true,
             restartsConnection: true,
             preparesDeepLobbyAttribution: true);
-        Add(targets, typeof(FejdStartup), nameof(FejdStartup.LoadMainScene), "FejdStartup.LoadMainScene", connection: true);
+        Add(targets, typeof(FejdStartup), "LoadMainScene", "FejdStartup.LoadMainScene", connection: true);
         Add(
             targets,
             typeof(FejdStartup),
-            nameof(FejdStartup.ShowConnectError),
+            "ShowConnectError",
             "FejdStartup.ShowConnectError",
             connection: true,
             marksFailureDecisionFallback: true,
             abortsConnection: true);
 
-        Add(targets, typeof(Game), nameof(Game.Awake), "Game.Awake", connection: true);
-        Add(targets, typeof(ZoneSystem), nameof(ZoneSystem.Awake), "ZoneSystem.Awake", connection: true);
-        Add(targets, typeof(ZNet), nameof(ZNet.Awake), "ZNet.Awake", connection: true);
-        Add(targets, typeof(ZNetScene), nameof(ZNetScene.Awake), "ZNetScene.Awake", connection: true);
-        Add(targets, typeof(ObjectDB), nameof(ObjectDB.Awake), "ObjectDB.Awake", connection: true);
-        Add(targets, typeof(Game), nameof(Game.Start), "Game.Start", connection: true);
-        Add(targets, typeof(ZoneSystem), nameof(ZoneSystem.Start), "ZoneSystem.Start", connection: true);
-        Add(targets, typeof(DungeonDB), nameof(DungeonDB.Start), "DungeonDB.Start", connection: true);
-        Add(targets, typeof(ZNet), nameof(ZNet.Start), "ZNet.Start", connection: true);
+        Add(targets, typeof(Game), "Awake", "Game.Awake", connection: true);
+        Add(targets, typeof(ZoneSystem), "Awake", "ZoneSystem.Awake", connection: true);
+        Add(targets, typeof(ZNet), "Awake", "ZNet.Awake", connection: true);
+        Add(targets, typeof(ZNetScene), "Awake", "ZNetScene.Awake", connection: true);
+        Add(targets, typeof(ObjectDB), "Awake", "ObjectDB.Awake", connection: true);
+        Add(targets, typeof(Game), "Start", "Game.Start", connection: true);
+        Add(targets, typeof(ZoneSystem), "Start", "ZoneSystem.Start", connection: true);
+        Add(targets, typeof(DungeonDB), "Start", "DungeonDB.Start", connection: true);
+        Add(targets, typeof(ZNet), "Start", "ZNet.Start", connection: true);
         Add(
             targets,
             typeof(ZNet),
             "OnGenerationFinished",
             "ZNet.OnGenerationFinished",
             dedicatedStartupCompletion: true);
-        Add(targets, typeof(ZNet), nameof(ZNet.ClientConnect), "ZNet.ClientConnect", connection: true);
-        Add(targets, typeof(ZNet), nameof(ZNet.OnNewConnection), "ZNet.OnNewConnection", connection: true);
+        Add(targets, typeof(ZNet), "ClientConnect", "ZNet.ClientConnect", connection: true);
+        Add(targets, typeof(ZNet), "OnNewConnection", "ZNet.OnNewConnection", connection: true);
         Add(targets, typeof(ZNet), "RPC_PeerInfo", "ZNet.RPC_PeerInfo", connection: true);
         Add(
             targets,
@@ -202,7 +204,7 @@ internal static class LifecyclePatches
             connection: true,
             observesConnectionLogout: true);
         Add(targets, typeof(Game), nameof(Game.RequestRespawn), "Game.RequestRespawn", connection: true);
-        Add(targets, typeof(Game), nameof(Game.SpawnPlayer), "Game.SpawnPlayer", connection: true, completesConnection: true);
+        Add(targets, typeof(Game), "SpawnPlayer", "Game.SpawnPlayer", connection: true, completesConnection: true);
 
         return targets;
     }

@@ -20,7 +20,7 @@ $testDirectory = Join-Path ([IO.Path]::GetTempPath()) ('LoadTimeProfiler-tests-'
 New-Item -ItemType Directory -Path $testDirectory | Out-Null
 Write-Host "Test artifacts: $testDirectory"
 
-$propertyJson = & dotnet msbuild $projectPath -nologo '-getProperty:BepInExPath,CorlibPath,PublicizedAssembliesPath'
+$propertyJson = & dotnet msbuild $projectPath -nologo '-getProperty:BepInExPath,CorlibPath'
 if ($LASTEXITCODE -ne 0) { throw 'Could not evaluate project references.' }
 $referencePaths = ($propertyJson -join [Environment]::NewLine | ConvertFrom-Json).Properties
 
@@ -43,7 +43,7 @@ $references = @(
     (Join-Path $frameworkReferences 'Facades/netstandard.dll'),
     (Join-Path $bepInExCore 'BepInEx.dll'),
     (Join-Path $bepInExCore '0Harmony.dll'),
-    (Join-Path $referencePaths.PublicizedAssembliesPath 'assembly_valheim_publicized.dll'),
+    (Join-Path $referencePaths.CorlibPath 'assembly_valheim.dll'),
     (Join-Path $referencePaths.CorlibPath 'assembly_guiutils.dll'),
     (Join-Path $referencePaths.CorlibPath 'UnityEngine.dll'),
     (Join-Path $referencePaths.CorlibPath 'UnityEngine.CoreModule.dll')
@@ -57,5 +57,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Regression harness compilation failed.' }
 # Downloaded BepInEx dependencies may retain a zone marker. This applies only
 # to the disposable test executable; no game or machine configuration changes.
 [IO.File]::WriteAllText("$executable.config", '<configuration><runtime><loadFromRemoteSources enabled="true" /></runtime></configuration>')
-& $executable $AssemblyPath $bepInExCore $referencePaths.CorlibPath $referencePaths.PublicizedAssembliesPath $testDirectory
+& $executable $AssemblyPath $bepInExCore $referencePaths.CorlibPath $testDirectory
 if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed. See individual failures above.' }

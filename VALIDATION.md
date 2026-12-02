@@ -1,4 +1,40 @@
-# LoadTimeProfiler 1.3.1 검증 기록
+# LoadTimeProfiler 검증 기록
+
+## 2026-12-03 — 1.3.3 Release
+
+- Release DLL `1.3.3.0` 빌드가 경고·오류 없이 완료됐습니다. SHA-256은 `57B9D062AE00E7B1A9A8B90C7C7C11C5E3BCA986921FD4C6D96FCE70B6204A48`입니다.
+- 이 DLL로 관리형 테스트 73건이 통과했습니다. 회귀 12건, 로깅 39건, 설정 자동 리로드 22건입니다. 실제 클라이언트·데디케이트 서버 실행과 성능 측정은 이번 릴리스에서 수행하지 않았습니다.
+
+## 2026-09-10 — Valheim 1.0.7 대응 작업 트리
+
+아래 2026-09-08 릴리스와 구분되는 1.3.2 변경입니다.
+
+- 제품 및 관리형 회귀 harness의 게임 참조를 원본 `assembly_valheim.dll`로 전환했습니다. MSBuild `ResolveReferences`에서도 설치된 1.0.7 원본 경로가 선택됨을 확인했습니다. private Unity 메시지는 기존 AccessTools 조회를 유지하며 접근 불가능한 nameof 표현만 명시적 이름으로 바꿨습니다.
+- BepInEx manifest 의존성은 `denikson-BepInExPack_Valheim-5.4.2350`입니다. Start To Lobby 시간 경계는 유지하며 문서/보고서에 Start 반환 뒤 인트로와 메뉴 조작 대기를 제외한다고 명시했습니다.
+- `dotnet build LoadTimeProfiler.csproj -c Debug -p:DeployToGame=true`: 경고 0개, 오류 0개. 최종 DLL, 로컬 게임 `BepInEx/patchers/LoadTimeProfiler.dll`, 아래 두 native 검사에 사용한 사본의 SHA-256이 모두 `400232463B59D41ABAA64A7DD9ACEAF496CA9A7E1288D7A02D7449A47E53484E`로 일치합니다.
+- 관리형 자동 검사: 기존 회귀 12/12, 로깅 39/39, config auto reload 22/22 통과. 성능 벤치마크는 생략했습니다.
+- 최종 Release DLL 사전 빌드: `dotnet build LoadTimeProfiler.csproj -c Release -p:SkipReleasePackage=true` 성공, 경고 0개·오류 0개. 버전 `1.3.2.0`, SHA-256 `E0EF80C3F1C4B715654FD65F28D4FE391E8463E4F123D6D923E342B2EE6CC131`. 이 DLL을 대상으로 관리형 회귀 12/12, 로깅 39/39, config auto reload 22/22도 다시 통과했습니다.
+- 원본 1.0.7 클라이언트 b25185596, Unity 6000.0.75f1, BepInEx 5.4.23.5의 격리 headless 실행: **171/171 통과**, 종료 코드 0. startup 기능 및 config auto reload on, ConfigManager 없음. 정상 Start To Lobby 완료와 새 Scope 설명을 확인했습니다.
+- 신규 native 회귀는 별도 TextAsset/번역 사전에서 1.0 CSV의 escaped quotes·쉼표·언어별 재생·영어 fallback·누락 언어를 검사합니다. 실제 ZRpc 패치의 0/10/120/180초 설정과 일반/long 분기도 검사하고 설정/필드 값을 원복합니다. 실제 네트워크를 끊거나 타임아웃을 기다리는 검사는 아닙니다.
+- 원본 1.0.7 데디케이트 b25185644 격리 실행: **161/161 통과**, 종료 코드 0. startup 기능 off, config auto reload on. 기존 fixture가 플랫폼 로그인·월드·네트워크 초기화를 차단하므로 서버 계측 완료/운영 서버 접속 검증으로 해석하지 않습니다.
+- native probe의 TextAsset 검사 추가 중 .NET Framework facade와 Unity의 netstandard 2.1/ReadOnlySpan 참조 불일치가 드러나, probe 컴파일도 게임의 원본 mscorlib/System/System.Core/netstandard를 사용하도록 맞췄습니다. 제품 DLL의 타깃 프레임워크는 변경하지 않았습니다. 테스트 기본값은 Debug, native core 기본 경로는 현재 게임 설치 경로입니다.
+- 첫 client 실행은 Steam이 꺼져 있어 SteamAPI 초기화와 로비 완료 관련 검사가 실패했습니다. CSV/timeout 검사는 통과했지만 그 실행 전체는 실패로 기록합니다. Steam을 백그라운드로 시작한 뒤 같은 제품 DLL로 재실행한 결과가 위 171/171입니다.
+
+실행 증거(사용자 임시 폴더):
+
+- `LoadTimeProfiler-tests-154d648d62ac4a76952458038f66fb14`
+- `LoadTimeProfiler-logging-tests-e4a1e0338b9f4af39cc6fa5ecb86f508`
+- `LoadTimeProfiler-autoreload-tests-43b559c5976345a7880c4e3798b4ae65`
+- Release `LoadTimeProfiler-tests-fcc2509c08454c6a92d6151bab36e1aa`
+- Release `LoadTimeProfiler-logging-tests-04bef09555b34ce5baa59ce71a4b0e24`
+- Release `LoadTimeProfiler-autoreload-tests-6631eb84e2f44c10bf04c4d485053904`
+- 성공한 client: `LoadTimeProfiler-unity-7d65fe60812842e2bce559b23673cc9f`
+- 성공한 dedicated: `LoadTimeProfiler-unity-5924f4d7a50640c9881532fc092316fa`
+- Steam 미실행으로 실패한 client: `LoadTimeProfiler-unity-fd46b952d5454f74bb4bb8e42cabb79b`
+
+ConfigManager 실제 UI, 외부 Jotunn/ServerSync/AzuAntiCheat의 queue timeout, 원본 ShutUp/ConfigWatcher 조합, 호스트/원격 접속/크로스플레이, 저장/아이템 무결성, Linux, 성능 A/B는 이번에 확인하지 않았습니다. headless 그래픽/영상 오류가 있으므로 화면 표시·인트로 완료를 검증했다고 보고하지 않습니다. 기존 cfg·공개 API·패치 순서·서버 권한·아이템 로직은 변경하지 않았습니다.
+
+## 2026-09-08 릴리스 이력
 
 검증일: 2026-09-08. 배포 버전을 1.3.1로 올리고 아래 최종 DLL을 다시 검증했습니다. 뒤의 1.3.0 기록은 배포 전 기능 검증 이력이며, 이번 버전에서 반복한 검사와 구분합니다.
 
