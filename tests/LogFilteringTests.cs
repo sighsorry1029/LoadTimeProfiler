@@ -46,6 +46,7 @@ internal static class LogFilteringTests
         product = Assembly.LoadFrom(args[0]);
         scratch = args[3];
         Run("fresh configuration defaults known mods to errors and warnings", DefaultConfiguration);
+        Run("profiling switch and old mode fallback", ProfilingSwitch);
         Run("partial General settings use initial defaults and retain current values", GeneralSchema);
         Run("the DLL exposes one BepInEx patcher contract", SinglePatcherContract);
         Run("invalid initial entries use defaults while valid siblings apply", MalformedStartup);
@@ -169,6 +170,7 @@ internal static class LogFilteringTests
             Check(File.Exists(path), "The initial default file was not created.");
             string generated = File.ReadAllText(path);
             Check(generated.Contains("[General]") && generated.Contains("ProfilingEnabled = true") &&
+                !generated.Contains("ProfilingMode") && !generated.Contains("JsonReportEnabled") && !generated.Contains("ObservationSeconds") &&
                 generated.Contains("ConfigAutoReloadEnabled = false"),
                 "The generated configuration does not use the General schema.");
             object snapshot = Snapshot(config);
@@ -185,6 +187,35 @@ internal static class LogFilteringTests
             File.WriteAllText(path, Config().Replace("\n\n[Logging.Mods]\n", ""));
             Reload(config);
             Check(Equals(Invoke(config, "GetModLogGroups", "new.mod"), Groups(3)), "An omitted optional mod section changed defaults.");
+        }
+        finally { DisposeConfig(config); }
+    }
+
+    private static void ProfilingSwitch()
+    {
+        string path = PathFor("switch");
+        string old = "[General]\nProfilingMode = off\nJsonReportEnabled = false\nObservationSeconds = 0\n";
+        File.WriteAllText(path, old);
+        object config = NewConfig(path);
+        try
+        {
+            Check(!(bool)Value(Snapshot(config), "ProfilingEnabled"), "Old opt-out ignored.");
+            Check(File.ReadAllText(path) == old, "Reading an old file rewrote it.");
+            UiSet(config, "SetSettingValue", "General", "ProfilingEnabled", true);
+            Check((bool)Value(Snapshot(config), "ProfilingEnabled") && File.ReadAllText(path).Contains("ProfilingMode = off"),
+                "UI switch did not override the old mode while retaining unrelated lines.");
+            void Verify(string entries, bool expected)
+            {
+                File.WriteAllText(path, "[General]\n" + entries + "\n");
+                Reload(config);
+                Check((bool)Value(Snapshot(config), "ProfilingEnabled") == expected, "Unexpected switch for " + entries);
+            }
+            Verify("ProfilingEnabled = false\nProfilingMode = Detailed", false);
+            Verify("ProfilingMode = Basic", true);
+            Verify("ProfilingMode = Detailed\nProfilingEnabled = false", false);
+            Verify("ProfilingMode = detailed\nProfilingEnabled = invalid", true);
+            Verify("ProfilingMode = Off", false);
+            Verify("ProfilingMode = 0\nJsonReportEnabled = true\nObservationSeconds = 100", false);
         }
         finally { DisposeConfig(config); }
     }
@@ -292,7 +323,7 @@ internal static class LogFilteringTests
                 (bool)Value(startup, "LocalizationCacheEnabled") && (bool)Value(startup, "ConfigWriteCoalescingEnabled") &&
                 !(bool)Value(startup, "ConfigAutoReloadEnabled") &&
                 (float)Value(startup, "TimeoutProtectionSeconds") == 120f, "A UI save replaced or mutated captured startup settings.");
-            Check(notices == 5, "Startup UI edits and live logging edits produced incorrect restart notices.");
+            Check(notices == changes.Length, "Startup UI edits and live logging edits produced incorrect restart notices.");
             object disk = NewConfig(path);
             try
             {
@@ -495,6 +526,9 @@ internal static class LogFilteringTests
             object previous = Snapshot(config);
             Action[] invalid = {
                 () => Invoke(config, "SetSettingValue", "General", "ProfilingEnabled", "true"),
+                () => Invoke(config, "SetSettingValue", "General", "ProfilingMode", "Basic"),
+                () => Invoke(config, "SetSettingValue", "General", "JsonReportEnabled", false),
+                () => Invoke(config, "SetSettingValue", "General", "ObservationSeconds", 10f),
                 () => Invoke(config, "SetSettingValue", "General", "ConfigAutoReloadEnabled", "true"),
                 () => Invoke(config, "SetSettingValue", "General", "ConfigAutoReloadEnabled", 1),
                 () => Invoke(config, "SetSettingValue", "General", "UnknownSetting", true),

@@ -1,9 +1,9 @@
+#if DEBUG
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
-using System.Text;
 
 namespace LoadTimeProfiler;
 
@@ -86,7 +86,7 @@ internal static class LifecyclePhaseProfiler
         }
     }
 
-    internal static void AppendSessionReport(StringBuilder builder, ProfileSession session)
+    internal static void AppendSessionReport(ProfileSession session, ProfileRows rows)
     {
         PhaseTiming[] phases;
         lock (Lock)
@@ -94,24 +94,9 @@ internal static class LifecyclePhaseProfiler
             phases = Sessions[session].Snapshot();
         }
 
-        builder.AppendLine("Measured lifecycle execution times (prefix -> finalizer, inclusive):");
-        if (phases.Length == 0)
-        {
-            builder.AppendLine("  No profiled lifecycle phase completed.");
-        }
-        else
-        {
-            foreach (PhaseTiming phase in phases.OrderByDescending(value => value.ElapsedMilliseconds))
-            {
-                builder.Append("  ").Append(TimelineProfiler.FormatSeconds(phase.ElapsedMilliseconds));
-                if (phase.Count > 1)
-                {
-                    builder.Append(" x").Append(phase.Count);
-                }
-
-                builder.Append(": ").AppendLine(phase.Label);
-            }
-        }
+        rows.Table("lifecycle", "inclusiveSeconds", "count", "name");
+        foreach (PhaseTiming phase in phases.OrderByDescending(value => value.ElapsedMilliseconds))
+            rows.Row(phase.ElapsedMilliseconds, phase.Count, phase.Label);
     }
 
     private static double TicksToMilliseconds(long ticks)
@@ -201,3 +186,5 @@ internal static class LifecyclePhaseProfiler
         internal double ElapsedMilliseconds { get; }
     }
 }
+
+#endif

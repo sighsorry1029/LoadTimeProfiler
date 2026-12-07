@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Text;
 using BepInEx;
 using BepInEx.Bootstrap;
 using HarmonyLib;
@@ -15,7 +14,6 @@ internal static class DeepLobbyAttributionProfiler
 {
     private const string ObjectDbLabel = "ObjectDB.Awake";
     private const string ZNetSceneLabel = "ZNetScene.Awake";
-    private const int MaximumReportedPlugins = 60;
     private static readonly object Lock = new();
     private static readonly Harmony InstrumentationHarmony = new(LoadTimeProfilerPatcher.ModGUID + ".deep-lobby-attribution");
     private static readonly Dictionary<MethodBase, string> TargetLabels = BuildTargetLabels();
@@ -44,12 +42,9 @@ internal static class DeepLobbyAttributionProfiler
 
     internal static void PrepareForActiveSession(MethodBase? activePreparationMethod = null)
     {
-        if (!LoadTimeProfilerPatcher.ProfilingEnabled)
-        {
-            return;
-        }
-
+#if DEBUG
         long started = Stopwatch.GetTimestamp();
+#endif
         HashSet<MethodBase> blockedMethods = LoadTimeProfilerPatcher.IsDedicatedServer
             ? new HashSet<MethodBase>()
             : GetCurrentMethodBlocklist(activePreparationMethod);
@@ -132,16 +127,13 @@ internal static class DeepLobbyAttributionProfiler
             }
         }
 
+#if DEBUG
         double elapsed = TicksToMilliseconds(Stopwatch.GetTimestamp() - started);
         lock (Lock)
         {
             _lastPreparation = new PreparationSummary(installed, alreadyInstrumented, skipped, failed, elapsed);
         }
-
-        string scope = LoadTimeProfilerPatcher.IsDedicatedServer ? "server startup" : "deep lobby";
-        ProfilerLog.WriteLine(
-            $"Scoped {scope} attribution prepared: installed={installed}, existing={alreadyInstrumented}, " +
-            $"skipped={skipped}, failed={failed}, setup={TimelineProfiler.FormatSeconds(elapsed)}.");
+#endif
     }
 
     internal static void BeginTarget(MethodBase target)
@@ -149,8 +141,7 @@ internal static class DeepLobbyAttributionProfiler
         ProfileSession session = LoadTimeProfilerPatcher.IsDedicatedServer
             ? ProfileSession.Startup
             : ProfileSession.Connection;
-        if (!LoadTimeProfilerPatcher.ProfilingEnabled ||
-            !TargetLabels.TryGetValue(target, out string label) ||
+        if (!TargetLabels.TryGetValue(target, out string label) ||
             !TimelineProfiler.IsActive(session))
         {
             return;
@@ -189,11 +180,8 @@ internal static class DeepLobbyAttributionProfiler
         }
     }
 
-    internal static void AppendReport(StringBuilder builder)
+    internal static void AppendReport(ProfileRows rows)
     {
-        builder.AppendLine(LoadTimeProfilerPatcher.IsDedicatedServer
-            ? "Scoped server startup attribution:"
-            : "Scoped deep lobby attribution:");
         PluginSnapshot[] plugins;
         PreparationSummary preparation;
         lock (Lock)
@@ -202,43 +190,19 @@ internal static class DeepLobbyAttributionProfiler
             preparation = _lastPreparation;
         }
 
-        builder.AppendLine("  Exclusive synchronous Harmony callback time in ObjectDB.Awake and ZNetScene.Awake.");
-        builder.AppendLine("  Breakdown order: ObjectDB + ZNetScene.");
-        builder.Append("  Prepared callbacks: installed=").Append(preparation.Installed)
-            .Append(", existing=").Append(preparation.AlreadyInstrumented)
-            .Append(", skipped=").Append(preparation.Skipped)
-            .Append(", failed=").Append(preparation.Failed)
-            .Append(", setup=").AppendLine(TimelineProfiler.FormatSeconds(preparation.ElapsedMilliseconds));
-
-        PluginSnapshot[] ordered = plugins
-            .Where(value => value.TotalMilliseconds > 0d)
-            .OrderByDescending(value => value.TotalMilliseconds)
-            .ThenBy(value => value.Identity.DisplayName, StringComparer.Ordinal)
-            .ToArray();
-        if (ordered.Length == 0)
+        rows.Ranking("Mod callbacks", plugins.Select(p => (p.Identity.DisplayName, p.TotalMilliseconds)));
+#if DEBUG
+        rows.Fields("deepSetup", ("installed", preparation.Installed), ("existing", preparation.AlreadyInstrumented),
+            ("skipped", preparation.Skipped), ("failed", preparation.Failed), ("elapsedSeconds", preparation.ElapsedMilliseconds));
+        rows.Table("deepPlugin", "exclusiveSeconds", "objectDbSeconds", "zNetSceneSeconds", "count", "firstSeconds", "maxSeconds", "name", "id");
+        foreach (PluginSnapshot plugin in plugins.OrderByDescending(value => value.TotalMilliseconds)
+                     .ThenBy(value => value.Identity.DisplayName, StringComparer.Ordinal))
         {
-            builder.AppendLine("  No instrumented callbacks were invoked in the two scoped phases.");
+            rows.Row(plugin.TotalMilliseconds, plugin.GetPhaseMilliseconds(ObjectDbLabel),
+                plugin.GetPhaseMilliseconds(ZNetSceneLabel), plugin.Count, plugin.First, plugin.Maximum,
+                plugin.Identity.DisplayName, plugin.Identity.Key);
         }
-        else
-        {
-            int count = Math.Min(ordered.Length, MaximumReportedPlugins);
-            for (int i = 0; i < count; i++)
-            {
-                PluginSnapshot plugin = ordered[i];
-                double objectDb = plugin.GetPhaseMilliseconds(ObjectDbLabel);
-                double zNetScene = plugin.GetPhaseMilliseconds(ZNetSceneLabel);
-                builder.Append("  ").Append(TimelineProfiler.FormatSeconds(plugin.TotalMilliseconds))
-                    .Append(" (").Append(TimelineProfiler.FormatSeconds(objectDb))
-                    .Append(" + ").Append(TimelineProfiler.FormatSeconds(zNetScene))
-                    .Append("): ").AppendLine(plugin.Identity.DisplayName);
-            }
-
-            if (ordered.Length > count)
-            {
-                builder.Append("  ... ").Append(ordered.Length - count).AppendLine(" more plugins omitted.");
-            }
-        }
-
+#endif
     }
 
     private static void ProfiledCallbackPrefix(MethodBase __originalMethod, out CallbackState? __state)
@@ -576,9 +540,15 @@ internal static class DeepLobbyAttributionProfiler
         }
 
         private PluginIdentity Identity { get; }
+        private int _count = 0;
+        private double _first = 0, _maximum = 0;
 
         internal void Add(string phaseLabel, double elapsedMilliseconds)
         {
+#if DEBUG
+            if (_count++ == 0) _first = elapsedMilliseconds;
+            _maximum = Math.Max(_maximum, elapsedMilliseconds);
+#endif
             _phases.TryGetValue(phaseLabel, out double elapsed);
             _phases[phaseLabel] = elapsed + elapsedMilliseconds;
         }
@@ -586,7 +556,7 @@ internal static class DeepLobbyAttributionProfiler
         internal PluginSnapshot Snapshot()
         {
             return new PluginSnapshot(
-                Identity,
+                Identity, _count, _first, _maximum,
                 _phases.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
         }
     }
@@ -607,9 +577,17 @@ internal static class DeepLobbyAttributionProfiler
     {
         private readonly IReadOnlyDictionary<string, double> _phases;
 
-        internal PluginSnapshot(PluginIdentity identity, IReadOnlyDictionary<string, double> phases)
+        internal int Count { get; }
+        internal double First { get; }
+        internal double Maximum { get; }
+
+        internal PluginSnapshot(PluginIdentity identity, int count, double first, double maximum,
+            IReadOnlyDictionary<string, double> phases)
         {
             Identity = identity;
+            Count = count;
+            First = first;
+            Maximum = maximum;
             _phases = phases;
             TotalMilliseconds = phases.Values.Sum();
         }

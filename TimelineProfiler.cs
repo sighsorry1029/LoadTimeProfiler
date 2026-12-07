@@ -1,8 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
-using System.Text;
+using System.Linq;
 using BepInEx;
 
 namespace LoadTimeProfiler;
@@ -24,8 +23,8 @@ internal enum ProfileSessionMask
 internal static class TimelineProfiler
 {
     private static readonly object Lock = new();
-    private static readonly SessionState Startup = new(ProfileSession.Startup, "Start To Lobby");
-    private static readonly SessionState Connection = new(ProfileSession.Connection, "Lobby To World");
+    private static readonly SessionState Startup = new(ProfileSession.Startup, "Start to Lobby");
+    private static readonly SessionState Connection = new(ProfileSession.Connection, "Lobby to World");
     private static double _patcherStartMilliseconds;
     private static ModSettings? _patcherStartSettings;
     private static string? _patcherStartHooks;
@@ -50,59 +49,53 @@ internal static class TimelineProfiler
             return;
         }
 
+#if DEBUG
         LifecyclePhaseProfiler.ResetSession(ProfileSession.Startup);
+#endif
         ChainloaderProfiler.ResetSession();
         if (dedicatedServer)
         {
             DeepLobbyAttributionProfiler.ResetSession();
         }
 
+        double started;
         lock (Lock)
         {
             double now = NowMilliseconds();
-            double started = _patcherStartMilliseconds > 0d ? _patcherStartMilliseconds : now;
-            Startup.Begin(started, dedicatedServer ? "Server Startup" : "Start To Lobby",
+            started = _patcherStartMilliseconds > 0d ? _patcherStartMilliseconds : now;
+            Startup.Begin(started, dedicatedServer ? "Server Startup" : "Start to Lobby",
                 _patcherStartSettings, _patcherStartHooks);
             Startup.AddMilestone("LoadTimeProfiler.Patcher.Patch", started);
             Startup.AddMilestone("LoadTimeProfiler.Patcher initialized", now);
         }
+#if DEBUG
+        Observation.Begin(ProfileSession.Startup, Startup.Generation, started);
+#endif
     }
 
-    internal static void BeginConnection(string label, bool restartActive)
+    internal static bool BeginConnection(string label, bool restartActive)
     {
-        if (!LoadTimeProfilerPatcher.ProfilingEnabled)
-        {
-            return;
-        }
+        if (!LoadTimeProfilerPatcher.ProfilingEnabled) return false;
+        if (restartActive) CancelConnection("superseded by " + label);
+        if (IsActive(ProfileSession.Connection)) return false;
 
-        if (restartActive)
-        {
-            CancelConnection("superseded by " + label);
-        }
-
-        lock (Lock)
-        {
-            if (Connection.Active)
-            {
-                Connection.AddMilestoneOnce(label, NowMilliseconds());
-                return;
-            }
-        }
-
+#if DEBUG
         LifecyclePhaseProfiler.ResetSession(ProfileSession.Connection);
+#endif
         DeepLobbyAttributionProfiler.ResetSession();
+        double now = NowMilliseconds();
+        int generation;
         lock (Lock)
         {
-            double now = NowMilliseconds();
-            if (Connection.Active)
-            {
-                Connection.AddMilestoneOnce(label, now);
-                return;
-            }
-
+            if (Connection.Active) return false;
             Connection.Begin(now);
+            generation = Connection.Generation;
             Connection.AddMilestone(label, now);
         }
+#if DEBUG
+        Observation.Begin(ProfileSession.Connection, generation, now);
+#endif
+        return true;
     }
 
     internal static void MarkStartup(string label)
@@ -266,6 +259,7 @@ internal static class TimelineProfiler
         bool deferReport = false)
     {
         SessionSnapshot snapshot;
+        double now;
         lock (Lock)
         {
             if (!state.Active)
@@ -273,11 +267,14 @@ internal static class TimelineProfiler
                 return;
             }
 
-            double now = NowMilliseconds();
+            now = NowMilliseconds();
             state.AddMilestone(label, now);
             snapshot = state.Complete(now, result);
         }
 
+#if DEBUG
+        Action? writeWork = Observation.Finish(snapshot.Session, snapshot.Generation, result, now);
+#endif
         if (deferReport &&
             TryDeferReport(snapshot))
         {
@@ -285,6 +282,9 @@ internal static class TimelineProfiler
         }
 
         WriteReportSafely(snapshot);
+#if DEBUG
+        writeWork?.Invoke();
+#endif
     }
 
     private static bool TryDeferReport(
@@ -363,60 +363,75 @@ internal static class TimelineProfiler
 
     private static void WriteReport(SessionSnapshot snapshot)
     {
-        StringBuilder builder = new();
-        builder.AppendLine($"=== {snapshot.Name} ===");
-        builder.AppendLine($"Result: {snapshot.Result}");
-        builder.Append("Total: ").AppendLine(FormatDuration(snapshot.TotalMilliseconds));
-        if (snapshot.Session == ProfileSession.Startup && snapshot.Name == "Start To Lobby")
+        bool reportDataCurrent = IsReportDataCurrent(snapshot);
+        var rows = new ProfileRows(snapshot.Session, snapshot.Generation);
+        string time = FormatTiming(snapshot.TotalMilliseconds);
+        string status = snapshot.Result == "completed" ? "" : "    " + snapshot.Result;
+        rows.Line($"{snapshot.Name}    {time}    {snapshot.Role}{status}");
+        if (!string.IsNullOrEmpty(snapshot.FailureReason)) rows.Line("Reason: " + snapshot.FailureReason);
+        if (!reportDataCurrent) rows.Line("A newer session started before the mod breakdown was available.");
+        AppendStages(rows, snapshot);
+#if DEBUG
+        var lifecycleExecutionTimes = reportDataCurrent
+            ? LifecyclePhaseProfiler.SnapshotSingleExecutionTimes(snapshot.Session)
+            : new Dictionary<string, double>();
+        string entry = snapshot.Milestones.Length > 0 ? snapshot.Milestones[0].Label : "unknown";
+        string role = snapshot.Role;
+        string game = "unknown";
+        try
         {
-            builder.AppendLine("Scope: Patcher.Patch to FejdStartup.Start completion; excludes later intro playback and menu interaction readiness.");
+            game = global::Version.GetVersionString(false);
         }
-        builder.Append("Logging at start: ").AppendLine(snapshot.StartSettings?.Logging.Description ?? "unavailable");
-        builder.Append("Logging at end: ").AppendLine(snapshot.EndSettings?.Logging.Description ?? "unavailable");
-        builder.Append("Logging hooks at start: ").AppendLine(snapshot.StartHooks);
-        builder.Append("Logging hooks at end: ").AppendLine(snapshot.EndHooks);
-        builder.Append("Config revision: ").Append(snapshot.StartSettings?.Revision ?? 0)
-            .Append(" -> ").Append(snapshot.EndSettings?.Revision ?? 0).AppendLine();
-        if (snapshot.StartSettings?.Revision != snapshot.EndSettings?.Revision)
-            builder.AppendLine("Configuration changed during this measurement; startup settings remained fixed. Compare runs with matching logging policies.");
-        if (snapshot.Session == ProfileSession.Connection)
-        {
-            AppendConnectionOutcome(builder, snapshot);
-        }
+        catch (Exception) { /* Metadata can be unavailable during a failed transition. */ }
+        double? decision = snapshot.Result == "failed"
+            ? snapshot.FailureDecisionMilliseconds ?? snapshot.TotalMilliseconds
+            : snapshot.FailureDecisionMilliseconds;
+        rows.Fields("summary", ("profile", snapshot.Name), ("result", snapshot.Result), ("totalSeconds", snapshot.TotalMilliseconds),
+            ("entry", entry), ("role", role), ("game", game), ("profiler", LoadTimeProfilerPatcher.ModVersion),
+            ("mode", "Detailed"), ("detailsCurrent", reportDataCurrent),
+            ("localizationConfigured", LoadTimeProfilerPatcher.LocalizationCacheEnabled),
+            ("coalescingConfigured", LoadTimeProfilerPatcher.ConfigWriteCoalescingEnabled),
+            ("observationSeconds", Observation.DurationSeconds),
+            ("configChanged", snapshot.StartSettings?.Revision != snapshot.EndSettings?.Revision),
+            ("failureDecisionSeconds", decision), ("failure", snapshot.FailureReason),
+            ("afterDecisionSeconds", decision.HasValue ? Math.Max(0d, snapshot.TotalMilliseconds - decision.Value) : (double?)null));
 
-        bool reportDataCurrent =
-            IsReportDataCurrent(snapshot);
-        Dictionary<string, double> lifecycleExecutionTimes =
-            reportDataCurrent
-                ? LifecyclePhaseProfiler.SnapshotSingleExecutionTimes(
-                    snapshot.Session)
-                : new Dictionary<string, double>();
-        AppendMilestoneIntervals(builder, snapshot.Milestones, lifecycleExecutionTimes);
-        if (!reportDataCurrent)
-        {
-            builder.AppendLine(
-                "Detailed profiler sections unavailable because a newer session began before this deferred report was assembled; timeline totals above remain valid.");
-        }
+        AppendMilestones(rows, snapshot.Milestones, lifecycleExecutionTimes);
+#endif
         if (reportDataCurrent)
         {
             if (snapshot.Session == ProfileSession.Startup)
-            {
-                ChainloaderProfiler.AppendStartupReport(builder);
-            }
+                ChainloaderProfiler.AppendStartupReport(rows);
 
-            LifecyclePhaseProfiler.AppendSessionReport(
-                builder,
-                snapshot.Session);
-            if (snapshot.Session == ProfileSession.Connection ||
-                snapshot.Session == ProfileSession.Startup &&
-                LoadTimeProfilerPatcher.IsDedicatedServer)
-            {
-                DeepLobbyAttributionProfiler.AppendReport(builder);
-            }
+#if DEBUG
+            LifecyclePhaseProfiler.AppendSessionReport(snapshot.Session, rows);
+#endif
+            if (snapshot.Session == ProfileSession.Connection || LoadTimeProfilerPatcher.IsDedicatedServer)
+                DeepLobbyAttributionProfiler.AppendReport(rows);
         }
 
-        ProfilerLog.WriteBlock(builder.ToString());
-        LoadTimeProfilerPatcher.LogInfo($"{snapshot.Name} profile {snapshot.Result}: {FormatDuration(snapshot.TotalMilliseconds)}. See {ProfilerLog.FilePath}.");
+#if DEBUG
+        string? startPolicy = snapshot.StartSettings?.Logging.Description;
+        string? endPolicy = snapshot.EndSettings?.Logging.Description;
+        if (startPolicy != endPolicy)
+        {
+            rows.Table("logging", "phase", "policy");
+            rows.Row("start", startPolicy);
+            rows.Row("end", endPolicy);
+        }
+
+        if (reportDataCurrent && snapshot.Session == ProfileSession.Startup)
+        {
+            rows.Table("pluginVersion", "guid", "version");
+            foreach (var info in BepInEx.Bootstrap.Chainloader.PluginInfos.Values
+                         .Where(p => p?.Metadata != null).OrderBy(p => p.Metadata.GUID, StringComparer.Ordinal))
+                rows.Row(info.Metadata.GUID, info.Metadata.Version?.ToString());
+        }
+
+#endif
+        rows.Write();
+        ProfilerLog.UpdateTotal(snapshot.Session, snapshot.Generation, time + status);
+        LoadTimeProfilerPatcher.LogInfo($"{snapshot.Name} profile {snapshot.Result}: {FormatTiming(snapshot.TotalMilliseconds)}. See {ProfilerLog.FilePath}.");
     }
 
     private static bool IsReportDataCurrent(
@@ -429,79 +444,71 @@ internal static class TimelineProfiler
         }
     }
 
-    private static void AppendConnectionOutcome(
-        StringBuilder builder,
-        SessionSnapshot snapshot)
+    private static void AppendStages(ProfileRows rows, SessionSnapshot snapshot)
     {
-        builder.AppendLine("Connection outcome:");
-        if (string.Equals(snapshot.Result, "completed", StringComparison.Ordinal))
+        var stages = new List<(string Name, double Ms)>();
+        var points = snapshot.Milestones;
+        for (int i = 1; i < points.Length; i++)
         {
-            builder.Append("  Normal connection time: ")
-                .AppendLine(FormatDuration(snapshot.TotalMilliseconds));
-            return;
+            double ms = points[i].ElapsedMilliseconds - points[i - 1].ElapsedMilliseconds;
+            if (ms >= 10) stages.Add((StageName(points[i - 1].Label, points[i].Label), ms));
         }
 
-        if (string.Equals(snapshot.Result, "failed", StringComparison.Ordinal))
+        rows.Line("");
+        rows.Line("[Stages]");
+        double other = snapshot.TotalMilliseconds;
+        foreach (var stage in stages.OrderByDescending(s => s.Ms).Take(5))
         {
-            double decisionMilliseconds =
-                snapshot.FailureDecisionMilliseconds ?? snapshot.TotalMilliseconds;
-            builder.Append("  Failure: ")
-                .AppendLine(snapshot.FailureReason ?? "unknown");
-            builder.Append("  Time to failure decision: ")
-                .AppendLine(FormatDuration(decisionMilliseconds));
-            builder.Append("  Return to lobby/error display after decision: ")
-                .AppendLine(
-                    FormatDuration(
-                        Math.Max(
-                            0d,
-                            snapshot.TotalMilliseconds - decisionMilliseconds)));
-            return;
+            rows.Stage(stage.Name, stage.Ms, snapshot.TotalMilliseconds);
+            other -= stage.Ms;
         }
-
-        builder.Append("  Cancelled attempt time: ")
-            .AppendLine(FormatDuration(snapshot.TotalMilliseconds));
+        if (other >= 0.000001 || stages.Count == 0)
+            rows.Stage("Other", Math.Max(0, other), snapshot.TotalMilliseconds);
     }
 
-    private static void AppendMilestoneIntervals(
-        StringBuilder builder,
-        Milestone[] milestones,
+    // These are intervals between milestones, including any waits. Avoid assigning
+    // the whole interval to the method or mod that happened to start it.
+    private static string StageName(string from, string to) => (from, to) switch
+    {
+        ("LoadTimeProfiler.Patcher.Patch", "LoadTimeProfiler.Patcher initialized") => "Profiler initialization",
+        ("LoadTimeProfiler.Patcher initialized", "BepInEx.Chainloader.Start") => "Preparing the plugin loader",
+        ("FejdStartup.SetupObjectDB", "FejdStartup.Start complete") => "Object database setup to menu ready",
+        ("FejdStartup.SetupGui", "FejdStartup.SetupObjectDB") => "Main menu interface setup",
+        ("Game.SpawnPlayer", "Game.SpawnPlayer returned") => "Player spawn",
+        ("ZNetScene.Awake", "ObjectDB.Awake") => "Network scene setup",
+        ("ZoneSystem.Start", "DungeonDB.Start") => "Zone setup to dungeon initialization",
+        ("BepInEx.Chainloader.Start", "BepInEx.Chainloader.Start complete") => "BepInEx plugin loading",
+        ("BepInEx.Chainloader.Start complete", "FejdStartup.Awake") => "Waiting for main menu initialization",
+        ("FejdStartup.Awake", "FejdStartup.Start") => "Main menu initialization",
+        ("Game.RequestRespawn", "Game.SpawnPlayer") => "Waiting for player spawn",
+        ("DungeonDB.Start", "ZNet.Start") => "Dungeon setup to network startup",
+        ("ZNet.Start", "Game.RequestRespawn") => "Network startup to spawn request",
+        ("ZNet.Awake", "ZNetScene.Awake") => "Network initialization",
+        ("ObjectDB.Awake", "Game.Start") => "Object database setup to game start",
+        ("FejdStartup.TransitionToMainScene", "FejdStartup.LoadMainScene") => "World transition",
+        _ => from + " to " + to
+    };
+
+#if DEBUG
+    private static void AppendMilestones(ProfileRows rows, Milestone[] milestones,
         IReadOnlyDictionary<string, double> lifecycleExecutionTimes)
     {
-        builder.AppendLine("Milestone intervals:");
-        builder.AppendLine("  Breakdown: lifecycle execution + remaining time until the next milestone.");
-        if (milestones.Length < 2)
-        {
-            builder.AppendLine("  No milestone interval completed.");
-            return;
-        }
-
-        for (int i = 0; i < milestones.Length - 1; i++)
+        rows.Table("milestone", "atSeconds", "toNextSeconds", "executionSeconds", "remainingSeconds", "name");
+        for (int i = 0; i < milestones.Length; i++)
         {
             Milestone current = milestones[i];
-            Milestone next = milestones[i + 1];
-            double rawIntervalMilliseconds = Math.Max(
-                0d,
-                next.ElapsedMilliseconds - current.ElapsedMilliseconds);
-            double intervalMilliseconds = Math.Truncate(rawIntervalMilliseconds);
-            builder.Append("  ")
-                .Append(FormatSeconds(intervalMilliseconds));
-            if (lifecycleExecutionTimes.TryGetValue(current.Label, out double executionMilliseconds) &&
-                executionMilliseconds <= rawIntervalMilliseconds)
-            {
-                double displayedExecutionMilliseconds = Math.Min(
-                    intervalMilliseconds,
-                    Math.Truncate(Math.Max(0d, executionMilliseconds)));
-                double remainingMilliseconds = intervalMilliseconds - displayedExecutionMilliseconds;
-                builder.Append(" (")
-                    .Append(FormatSeconds(displayedExecutionMilliseconds))
-                    .Append(" + ")
-                    .Append(FormatSeconds(remainingMilliseconds))
-                    .Append(')');
-            }
-
-            builder.Append(": ").AppendLine(current.Label);
+            double? interval = i + 1 < milestones.Length
+                ? Math.Max(0d, milestones[i + 1].ElapsedMilliseconds - current.ElapsedMilliseconds)
+                : (double?)null;
+            double? execution = null;
+            if (interval.HasValue && lifecycleExecutionTimes.TryGetValue(current.Label, out double elapsed) &&
+                elapsed <= interval.Value)
+                execution = Math.Max(0d, elapsed);
+            rows.Row(current.ElapsedMilliseconds, interval, execution, interval - execution, current.Label);
         }
     }
+
+#endif
 
     private static SessionState GetState(ProfileSession session)
     {
@@ -513,28 +520,7 @@ internal static class TimelineProfiler
         return Stopwatch.GetTimestamp() * 1000d / Stopwatch.Frequency;
     }
 
-    internal static string FormatDuration(double milliseconds)
-    {
-        if (milliseconds >= 60000d)
-        {
-            int minutes = (int)(milliseconds / 60000d);
-            double seconds = (milliseconds - minutes * 60000d) / 1000d;
-            return $"{minutes} min {seconds:00.000} s";
-        }
-
-        if (milliseconds >= 1000d)
-        {
-            return $"{milliseconds / 1000d:0.000} s";
-        }
-
-        return $"{milliseconds:0.###} ms";
-    }
-
-    internal static string FormatSeconds(double milliseconds)
-    {
-        double truncatedSeconds = Math.Truncate(Math.Max(0d, milliseconds)) / 1000d;
-        return truncatedSeconds.ToString("0.000", CultureInfo.InvariantCulture) + " s";
-    }
+    internal static string FormatTiming(double milliseconds) => ProfileRows.Time(milliseconds);
 
     private sealed class SessionState
     {
@@ -686,6 +672,7 @@ internal static class TimelineProfiler
             string endHooks)
         {
             Session = session;
+            Role = CaptureRole(session);
             Name = name;
             Result = result;
             TotalMilliseconds = totalMilliseconds;
@@ -701,6 +688,20 @@ internal static class TimelineProfiler
 
         internal ProfileSession Session { get; }
         internal string Name { get; }
+        // Reports can be deferred until after logout or a new connection.
+        private static string CaptureRole(ProfileSession session)
+        {
+            if (LoadTimeProfilerPatcher.IsDedicatedServer) return "dedicated";
+            try
+            {
+                if (session == ProfileSession.Connection && ZNet.instance != null)
+                    return ZNet.instance.IsServer() ? "host" : "remote";
+            }
+            catch (Exception) { /* A failed connection can lose its network instance. */ }
+            return "client";
+        }
+
+        internal string Role { get; }
         internal string Result { get; }
         internal double TotalMilliseconds { get; }
         internal int Generation { get; }

@@ -87,6 +87,9 @@
     <Compile Include="LogFiltering.cs" />
     <Compile Include="ProfilerLog.cs" />
     <Compile Include="TimelineProfiler.cs" />
+    <Compile Include="ProfileRows.cs" />
+    <Compile Include="ReferenceProbes.cs" />
+    <Compile Include="Observation.cs" />
     <Compile Include="RuntimeEntrypoint.cs" />
     <Compile Include="RuntimeHookInstaller.cs" />
     <Compile Include="ChainloaderProfiler.cs" />

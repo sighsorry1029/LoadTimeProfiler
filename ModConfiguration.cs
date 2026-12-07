@@ -208,13 +208,15 @@ internal sealed class ModConfiguration : IDisposable
         else
         {
             float seconds = (float)value;
-            if (float.IsNaN(seconds) || float.IsInfinity(seconds) || seconds < 0f)
-                throw new ArgumentOutOfRangeException(nameof(value), "Timeout must be a finite, non-negative number.");
+            if (!ValidSeconds(seconds))
+                throw new ArgumentOutOfRangeException(nameof(value), "Invalid duration for " + key + ".");
             formatted = seconds.ToString("R", CultureInfo.InvariantCulture);
         }
 
         SaveEdit(text => EditSetting(text, section, key, formatted));
     }
+
+    private static bool ValidSeconds(float seconds) => seconds >= 0f && !float.IsInfinity(seconds);
 
     internal LogGroups GetModLogGroups(string guid)
     {
@@ -496,6 +498,9 @@ internal sealed class ModConfiguration : IDisposable
             writer.WriteLine("# Reload never writes this file; UI edits preserve unrelated lines.");
             writer.WriteLine();
             writer.WriteLine("[General]");
+            writer.WriteLine("# Show loading times in seconds, the longest stages and the slowest measured mods.");
+            writer.WriteLine("# Debug builds also record detailed timings and observe 10 seconds after loading.");
+            writer.WriteLine("# Disabling timing leaves the other settings in effect.");
             writer.WriteLine("ProfilingEnabled = true");
             writer.WriteLine("LocalizationCacheEnabled = true");
             writer.WriteLine("ConfigWriteCoalescingEnabled = true");
@@ -527,7 +532,8 @@ internal sealed class ModConfiguration : IDisposable
         // A readable file is interpreted per entry. Only an unreadable initial file
         // uses fail-open logging; an invalid individual rule starts at normal defaults.
         previous ??= CreateFallback(failOpen: false);
-        bool profiling = previous.ProfilingEnabled;
+        bool? profiling = null;
+        bool? legacyMode = null;
         bool localization = previous.LocalizationCacheEnabled;
         bool coalescing = previous.ConfigWriteCoalescingEnabled;
         bool autoReload = previous.ConfigAutoReloadEnabled;
@@ -588,12 +594,21 @@ internal sealed class ModConfiguration : IDisposable
                 continue;
             }
 
+            if (key == "ProfilingMode")
+            {
+                // Read older files without rewriting them. An explicit switch wins in either order.
+                if (value.Equals("Off", StringComparison.OrdinalIgnoreCase)) legacyMode = false;
+                else if (value.Equals("Basic", StringComparison.OrdinalIgnoreCase) ||
+                         value.Equals("Detailed", StringComparison.OrdinalIgnoreCase)) legacyMode = true;
+                else Invalid(lineNumber);
+                continue;
+            }
             if (key == "TimeoutProtectionSeconds")
             {
-                if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedTimeout) &&
-                    !float.IsNaN(parsedTimeout) && !float.IsInfinity(parsedTimeout) && parsedTimeout >= 0f)
-                    timeout = parsedTimeout;
-                else Invalid(lineNumber);
+                if (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out float seconds) ||
+                    !ValidSeconds(seconds))
+                    Invalid(lineNumber);
+                else timeout = seconds;
                 continue;
             }
             if (key != "ProfilingEnabled" && key != "LocalizationCacheEnabled" &&
@@ -612,7 +627,7 @@ internal sealed class ModConfiguration : IDisposable
         warning = invalidCount == 0 ? string.Empty : "Ignored " + invalidCount +
             " invalid configuration entr" + (invalidCount == 1 ? "y" : "ies") + " (first on line " + firstInvalidLine +
             "). Valid entries were applied; affected settings retain their current or default values.";
-        return new ModSettings(profiling, localization, coalescing, timeout,
+        return new ModSettings(profiling ?? legacyMode ?? previous.ProfilingEnabled, localization, coalescing, timeout,
             new LogPolicy(mods), configAutoReloadEnabled: autoReload);
     }
 

@@ -46,13 +46,16 @@ internal static class LifecyclePatches
         }
 
         bool dedicatedServer = LoadTimeProfilerPatcher.IsDedicatedServer;
-        if (!dedicatedServer && target.BeginsConnection)
-        {
-            TimelineProfiler.BeginConnection(target.Label, target.RestartsConnection);
-        }
+        // Automation can enter LoadMainScene directly. Never reset a running
+        // normal transition or install its instrumentation twice.
+        bool started = !dedicatedServer && target.BeginsConnection &&
+                       TimelineProfiler.BeginConnection(target.Label, target.RestartsConnection);
 
         if (!dedicatedServer && target.ObservesConnectionLogout)
         {
+#if DEBUG
+            Observation.CancelConnection("logout");
+#endif
             ObserveConnectionLogout();
         }
 
@@ -72,12 +75,14 @@ internal static class LifecyclePatches
             TimelineProfiler.MarkConnection(target.Label);
         }
 
-        if (!dedicatedServer && target.PreparesDeepLobbyAttribution)
+        if (started)
         {
             DeepLobbyAttributionProfiler.PrepareForActiveSession(method);
         }
 
+#if DEBUG
         LifecyclePhaseProfiler.BeginTarget(method, target.Label);
+#endif
         DeepLobbyAttributionProfiler.BeginTarget(method);
     }
 
@@ -107,7 +112,9 @@ internal static class LifecyclePatches
         }
 
         DeepLobbyAttributionProfiler.EndTarget(method);
+#if DEBUG
         LifecyclePhaseProfiler.EndTarget(method);
+#endif
 
         if (completesStartup)
         {
@@ -128,12 +135,17 @@ internal static class LifecyclePatches
             }
         }
 
+        if (!dedicatedServer && target.BeginsConnection && exception != null)
+        {
+            TimelineProfiler.AbortConnection(target.Label + " failed: " + exception.GetType().Name);
+        }
+
         if (!dedicatedServer && target.CompletesConnection)
         {
             if (exception == null)
             {
                 TimelineProfiler.CompleteConnection(
-                    target.Label + " local player ready");
+                    target.Label + " returned");
             }
             else
             {
@@ -166,9 +178,8 @@ internal static class LifecyclePatches
             "FejdStartup.TransitionToMainScene",
             connection: true,
             beginsConnection: true,
-            restartsConnection: true,
-            preparesDeepLobbyAttribution: true);
-        Add(targets, typeof(FejdStartup), "LoadMainScene", "FejdStartup.LoadMainScene", connection: true);
+            restartsConnection: true);
+        Add(targets, typeof(FejdStartup), "LoadMainScene", "FejdStartup.LoadMainScene", connection: true, beginsConnection: true);
         Add(
             targets,
             typeof(FejdStartup),
@@ -229,7 +240,6 @@ internal static class LifecyclePatches
         bool connection = false,
         bool beginsConnection = false,
         bool restartsConnection = false,
-        bool preparesDeepLobbyAttribution = false,
         bool completesStartup = false,
         bool dedicatedStartupCompletion = false,
         bool completesConnection = false,
@@ -251,7 +261,6 @@ internal static class LifecyclePatches
             connection,
             beginsConnection,
             restartsConnection,
-            preparesDeepLobbyAttribution,
             completesStartup,
             dedicatedStartupCompletion,
             completesConnection,
@@ -382,7 +391,6 @@ internal static class LifecyclePatches
             bool connectionMilestone,
             bool beginsConnection,
             bool restartsConnection,
-            bool preparesDeepLobbyAttribution,
             bool completesStartup,
             bool dedicatedStartupCompletion,
             bool completesConnection,
@@ -396,7 +404,6 @@ internal static class LifecyclePatches
             ConnectionMilestone = connectionMilestone;
             BeginsConnection = beginsConnection;
             RestartsConnection = restartsConnection;
-            PreparesDeepLobbyAttribution = preparesDeepLobbyAttribution;
             CompletesStartup = completesStartup;
             DedicatedStartupCompletion = dedicatedStartupCompletion;
             CompletesConnection = completesConnection;
@@ -411,7 +418,6 @@ internal static class LifecyclePatches
         internal bool ConnectionMilestone { get; }
         internal bool BeginsConnection { get; }
         internal bool RestartsConnection { get; }
-        internal bool PreparesDeepLobbyAttribution { get; }
         internal bool CompletesStartup { get; }
         internal bool DedicatedStartupCompletion { get; }
         internal bool CompletesConnection { get; }

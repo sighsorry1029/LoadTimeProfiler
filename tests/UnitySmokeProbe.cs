@@ -164,9 +164,16 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 yield return new WaitForSecondsRealtime(0.25f);
             } while (Time.realtimeSinceStartup < deadline);
             Record("normal client lifecycle completes Start To Lobby report", startupReport != null);
+            bool debug = product.GetType("LoadTimeProfiler.ReferenceProbes") != null;
+            Record("one seconds report with the expected build detail and no sidecar",
+                ReportFiles("*.log").Length == 1 && ReportFiles("*.jsonl").Length == 0 &&
+                startupReport != null && startupReport.Contains("Report format: 2") &&
+                startupReport.Contains(debug ? "Build: Debug" : "Build: Standard") &&
+                startupReport.Contains("[Stages]") && startupReport.Contains("[plugin]") == debug &&
+                startupReport.Contains("[pluginVersion]") == debug && startupReport.Contains("[work]") == debug);
             CheckOriginalGameCsvAndTimeout();
         }
-        else Record("disabled profiling creates no report", ReportFiles().Length == 0);
+        else Record("disabled profiling creates no text or JSON report", NoReports());
 
         CheckGroups("initial", 3, 15);
         yield return CheckUnity("initial");
@@ -278,7 +285,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             if (line.StartsWith("[", StringComparison.Ordinal) && line.EndsWith("]", StringComparison.Ordinal))
                 sections.Add(line.Substring(1, line.Length - 2));
         }
-        Record("GUID cfg uses exactly General and Logging.Mods with the five current startup keys",
+        Record("GUID cfg uses exactly General and Logging.Mods with the current startup keys",
             sections.SetEquals(new[] { "General", "Logging.Mods" }) &&
             ReadConfigValue(text, "General", "ProfilingEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "LocalizationCacheEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
@@ -314,9 +321,6 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         foreach (PluginInfo loaded in Chainloader.PluginInfos.Values)
             if (loaded.Instance != null && loaded.Metadata.GUID != "sighsorry.LoadTimeProfiler") loadedPlugins++;
         Dictionary<string, object> settings = ProductSettings(CollectManagerSettings(manager));
-        int expectedSettingCount = 5 + loadedPlugins + (shutUpConflictFixture ? 1 : 0);
-        Record("manager: actual collection has five startup entries, one row per loaded plugin and only the requested conflict status",
-            settings.Count == expectedSettingCount);
         object statusEntry;
         bool hasStatus = settings.TryGetValue("Logging - Mods.Status", out statusEntry);
         Record("manager: conflict status identifies ShutUp and is read-only, or is absent without a conflict",
@@ -328,6 +332,9 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             "General.ConfigAutoReloadEnabled", "General.TimeoutProtectionSeconds" };
         Type[] types = { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(float) };
         object[] defaults = { true, true, true, false, 120f };
+        int expectedSettingCount = names.Length + loadedPlugins + (shutUpConflictFixture ? 1 : 0);
+        Record("manager: actual collection has the expected startup entries, one row per loaded plugin and only the requested conflict status",
+            settings.Count == expectedSettingCount);
         bool schema = true;
         for (int i = 0; i < names.Length; i++)
         {
@@ -347,8 +354,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             categories.Add(category);
             if (category == "General") generalEntries++;
         }
-        Record("manager: exactly General and Logging - Mods categories, with five General entries preserving types/defaults/restart comments",
-            schema && generalEntries == 5 && categories.SetEquals(new[] { "General", "Logging - Mods" }));
+        Record("manager: exactly General and Logging - Mods categories, with General entries preserving types/defaults/restart comments",
+            schema && generalEntries == names.Length && categories.SetEquals(new[] { "General", "Logging - Mods" }));
         if (!schema) yield break;
         object modA = FindModSetting(settings, SmokePluginA.Guid);
         object modB = FindModSetting(settings, SmokePluginB.Guid);
@@ -857,18 +864,25 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         return property.GetValue(null, null);
     }
 
-    private static string[] ReportFiles()
+    private static bool NoReports()
+    {
+        return ReportFiles("*.log").Length == 0 && ReportFiles("*.jsonl").Length == 0;
+    }
+
+    private static string[] ReportFiles(string pattern)
     {
         string directory = Path.Combine(Paths.ConfigPath, "LoadTimeProfiler");
-        return Directory.Exists(directory) ? Directory.GetFiles(directory, "*.log") : new string[0];
+        return Directory.Exists(directory) ? Directory.GetFiles(directory, pattern) : new string[0];
     }
 
     private void CaptureCompletedReport()
     {
-        foreach (string file in ReportFiles())
+        foreach (string file in ReportFiles("*.log"))
         {
             string text = ReadSharedText(file);
-            if (!text.Contains("=== Start To Lobby ===") || !text.Contains("Result: completed")) continue;
+            if (!text.Contains("[Startup #1]") || !text.Contains("[Stages]") ||
+                !System.Text.RegularExpressions.Regex.IsMatch(text, @"(?im)^Start to Lobby[ \t]+[0-9]+\.[0-9]+ s[ \t]+client\b"))
+                continue;
             reportPath = file;
             startupReport = text;
             results.Add("REPORT=" + reportPath);
@@ -881,7 +895,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         bool passed = startupFeaturesEnabled
             ? startupReport != null && File.Exists(reportPath) &&
                 ReadSharedText(reportPath).StartsWith(startupReport, StringComparison.Ordinal)
-            : ReportFiles().Length == 0;
+            : NoReports();
         Record(stage + ": logging reload preserves the report and boot profiling policy", passed);
     }
 

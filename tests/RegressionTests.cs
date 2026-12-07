@@ -19,7 +19,8 @@ internal static class RegressionTests
                                      BindingFlags.Static | BindingFlags.Instance;
     private static Assembly product;
     private static string scratch;
-    private static int failures;
+    private static int failures, cases;
+    private static bool DebugReport => product.GetType("LoadTimeProfiler.ReferenceProbes") != null;
 
     private static int Main(string[] args)
     {
@@ -45,19 +46,38 @@ internal static class RegressionTests
         Run("nested deep scope preserves outer callback", NestedDeepScope);
         Run("recursive deep scope preserves outer callback", () => AssertNestedScope(DeepTarget));
         Run("mismatched tracked exit still clears corrupt scope", MismatchedDeepScope);
+        Run("direct entry, duplicate entry, failure and retry", EntryBoundaries);
+        Run("second units and display precision", TimingUnits);
+        Run("bounded rankings and latest totals preserve earlier reports", HeaderAndRanking);
+        if (DebugReport)
+        {
+            Run("tabular reports and stale work", WorkReports);
+            Run("temporary PatchAll timing preserves other owners", PatchAllTiming);
+        }
+        else
+        {
+            Run("standard build has no work collector or observation coroutine", InactiveWorkApi);
+        }
+        Run("single log retention leaves old sidecars untouched", Retention);
         Run("LocalizeKey exact supported identities", SupportedIdentities);
         Run("LocalizeKey replay, language isolation and invalidation", LocalizeKeyReplay);
         Run("LocalizeKey stale capture and alias bypass", LocalizeKeyMutation);
-        System.Console.WriteLine(failures == 0 ? "All 12 regression cases passed." : failures + " regression case(s) failed.");
+        System.Console.WriteLine(failures == 0 ? "All " + cases + " regression cases passed." : failures + " regression case(s) failed.");
         System.Console.WriteLine("Unity CSV/native lifecycle and multiplayer behavior require in-game validation.");
         return failures == 0 ? 0 : 1;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void InitializePaths() => typeof(BepInEx.Paths).GetProperty("ConfigPath", Any).SetValue(null, scratch);
+    private static void InitializePaths()
+    {
+        // Resolving registered plugins for callback timing initializes BepInEx's own config.
+        typeof(BepInEx.Paths).GetProperty("ConfigPath", Any).SetValue(null, scratch);
+        typeof(BepInEx.Paths).GetProperty("BepInExConfigPath", Any).SetValue(null, Path.Combine(scratch, "BepInEx.cfg"));
+    }
 
     private static void Run(string name, Action test)
     {
+        cases++;
         try { test(); System.Console.WriteLine("PASS " + name); }
         catch (Exception ex)
         {
@@ -148,6 +168,173 @@ internal static class RegressionTests
         Call("StartupAcceleration", "ConfigSaveCompleted", config, false, before[1]);
         Call("StartupAcceleration", "EndChainloader");
         Check(File.ReadAllText(config.ConfigFilePath).Contains("Value = 4"), "Skipped original cleared pending data.");
+    }
+
+    private static long Token() => (long)T("WorkTiming").GetProperty("CurrentSession", Any).GetValue(null);
+
+    private static int ActiveConnection()
+    {
+        object state = Field("TimelineProfiler", "Connection");
+        return (bool)Property(state, "Active") ? (int)Property(state, "Generation") : 0;
+    }
+
+    private static void TimingUnits()
+    {
+        string Format(double ms) => (string)Call("ProfileRows", "Time", ms);
+        Check(Format(0.875d) == (DebugReport ? "0.000875 s" : "<0.01 s"), "unexpected sub-centisecond display");
+        Check(Format(64567.89d) == (DebugReport ? "64.567890 s" : "64.57 s"), "duration switched units");
+    }
+
+    private static void HeaderAndRanking()
+    {
+        Feature("IsDedicatedServer", false);
+        Call("ProfilerLog", "Initialize");
+        string log = (string)T("ProfilerLog").GetProperty("FilePath", Any).GetValue(null);
+        try
+        {
+            object startup = Enum.Parse(T("ProfileSession"), "Startup");
+            object connection = Enum.Parse(T("ProfileSession"), "Connection");
+            Call("ProfilerLog", "UpdateTotal", startup, 1, "42.23 s");
+            Call("ProfilerLog", "UpdateTotal", connection, 1, "1500.00 s");
+            object rows = Create(T("ProfileRows"), connection, 1);
+            var samples = Enumerable.Range(1, 12).Select(i => ("plugin-" + i.ToString("D2"), 100d * i)).ToArray();
+            Invoke(rows, "Ranking", "Ranking fixture", samples);
+            Invoke(rows, "Ranking", "Boundary fixture", new[] { ("included", 10d), ("tiny", 9.999d) });
+            Invoke(rows, "Line", "Unicode fixture \uD55C\uAE00");
+            Invoke(rows, "Write");
+            Call("ProfilerLog", "UpdateTotal", connection, 3, "1.00 s");
+            Call("ProfilerLog", "UpdateTotal", connection, 2, "stale");
+            Call("ProfilerLog", "WriteLine", "append fixture");
+        }
+        finally { Call("ProfilerLog", "DisposeWriter"); }
+        string[] lines = File.ReadAllLines(log);
+        Check(lines.Single(l => l.StartsWith("Start to Lobby")).TrimEnd().EndsWith("42.23 s") &&
+            lines.Single(l => l.StartsWith("Lobby to World (latest)")).TrimEnd().EndsWith("1.00 s"),
+            "latest totals missing, stale or overwritten");
+        string[] ranking = lines.Where(l => l.Contains("plugin-")).ToArray();
+        Check(ranking.Length == 10 && ranking[0].EndsWith("plugin-12") && ranking[9].EndsWith("plugin-03") &&
+            lines.Any(l => l.EndsWith("included")) && !lines.Any(l => l.EndsWith("tiny")),
+            "ranking count, order or threshold changed");
+        Check(lines.Contains("Unicode fixture \uD55C\uAE00") && lines.Last() == "append fixture",
+            "in-place total update damaged the previous report or following append");
+    }
+
+    private static void InactiveWorkApi()
+    {
+        Check(product.GetType("LoadTimeProfiler.Observation") == null, "standard build includes observation");
+        Feature("ProfilingEnabled", true);
+        Call("TimelineProfiler", "BeginConnection", "standard work fixture", true);
+        try
+        {
+            Check(ActiveConnection() != 0 && Token() == 0, "standard build started a work session");
+            Check(!(bool)Call("WorkTiming", "Record", 42L, "fixture", "task", 1d, "hit"), "standard build accepted work");
+        }
+        finally { Call("TimelineProfiler", "CancelConnection", "done"); }
+    }
+
+    private static void EntryBoundaries()
+    {
+        Feature("ProfilingEnabled", true);
+        Feature("IsDedicatedServer", false);
+        Call("TimelineProfiler", "CancelConnection", "end prior fixture");
+        MethodInfo direct = typeof(FejdStartup).GetMethod("LoadMainScene", Any);
+        MethodInfo transition = typeof(FejdStartup).GetMethod("TransitionToMainScene", Any);
+        Call("LifecyclePatches", "Enter", direct, Array.Empty<object>());
+        int first = ActiveConnection();
+        Check(first != 0, "direct load did not start a session");
+        Call("LifecyclePatches", "Exit", direct, new InvalidOperationException());
+        Check(ActiveConnection() == 0, "failed load left a session open");
+        Call("LifecyclePatches", "Enter", transition, Array.Empty<object>());
+        int retry = ActiveConnection();
+        Call("LifecyclePatches", "Exit", transition, null);
+        Call("LifecyclePatches", "Enter", direct, Array.Empty<object>());
+        Check(retry != 0 && retry != first && ActiveConnection() == retry, "transition was restarted by LoadMainScene");
+        Call("LifecyclePatches", "Exit", direct, null);
+        Call("TimelineProfiler", "CancelConnection", "done");
+        Feature("ProfilingEnabled", false);
+        Call("LifecyclePatches", "Enter", direct, Array.Empty<object>());
+        Check(ActiveConnection() == 0, "Off started a session");
+    }
+
+    private static void WorkReports()
+    {
+        Feature("ProfilingEnabled", true);
+        Call("ProfilerLog", "Initialize");
+        string log = (string)T("ProfilerLog").GetProperty("FilePath", Any).GetValue(null);
+        object startup = Enum.Parse(T("ProfileSession"), "Startup");
+        Call("Observation", "Begin", startup, 55, 0d);
+        long token = Token();
+        bool Record(double ms) => (bool)Call("WorkTiming", "Record", token, "fixture", "file \"A\"\\B", ms, "hit");
+        Check(Record(0.125) && Record(0.875) && !Record(double.NaN) && !Record(-1), "invalid samples");
+        ((Action)Call("Observation", "Finish", startup, 55, "completed", 10d))();
+        Check(!Record(1), "expired token accepted");
+        string ReadLog()
+        {
+            using (var stream = File.Open(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
+        }
+        string text = ReadLog();
+        Check(!File.Exists(Path.ChangeExtension(log, ".jsonl")), "unexpected sidecar");
+        Check(text.Contains("[Startup #55]") && text.Contains("[work]") && text.Contains("totalSeconds") &&
+            text.Contains("0.001000\t2\t0.000125\t0.000875\tloading\tfixture\tfile \"A\"\\\\B\thit"),
+            "work text mismatch: " + text);
+        Call("Observation", "Begin", startup, 56, 0d);
+        token = Token();
+        Check(Record(2), "new session rejected work");
+        ((Action)Call("Observation", "Finish", startup, 56, "completed", 11d))();
+        string appended = ReadLog();
+        Check(appended.StartsWith(text) && appended.Contains("[Startup #56]"), "second session missing");
+        Call("ProfilerLog", "DisposeWriter");
+    }
+
+    private static void Retention()
+    {
+        string dir = Directory.CreateDirectory(Path.Combine(scratch, "retention")).FullName;
+        for (int i = 0; i < 23; i++)
+        {
+            string path = Path.Combine(dir, i + ".log");
+            File.WriteAllText(path, "fixture");
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.Date.AddMinutes(i));
+        }
+        string previous = Path.Combine(dir, "0.jsonl");
+        File.WriteAllText(previous, "{\"schema\":1,\"session\":\"Startup\"}");
+        Call("ProfilerLog", "RetainNewestLogs", dir, 20);
+        Check(Directory.GetFiles(dir, "*.log").Length == 20 && !File.Exists(Path.Combine(dir, "2.log")) &&
+            File.Exists(Path.Combine(dir, "3.log")) && File.Exists(previous), "incorrect retention");
+    }
+
+    private static int _foreignCalls;
+
+    // This fixture owns its prefix independently. Skip scanning the test assembly.
+    private static bool ForeignPatchAllPrefix()
+    {
+        _foreignCalls++;
+        return false;
+    }
+
+    private static void PatchAllTiming()
+    {
+        MethodInfo method = typeof(Harmony).GetMethod("PatchAll", new[] { typeof(Assembly) });
+        int Before() => Harmony.GetPatchInfo(method)?.Owners.Count ?? 0;
+        var foreign = new Harmony("fixture.independent-owner");
+        _foreignCalls = 0;
+        foreign.Patch(method, prefix: new HarmonyMethod(typeof(RegressionTests), nameof(ForeignPatchAllPrefix)));
+        try
+        {
+            int initial = Before();
+            Call("ReferenceProbes", "BeginStartup");
+            try
+            {
+                Check(Before() == initial + 1, "PatchAll timing not installed");
+                foreign.PatchAll(typeof(RegressionTests).Assembly);
+            }
+            finally { Call("ReferenceProbes", "EndStartup"); }
+            Check(Before() == initial && Harmony.GetPatchInfo(method).Owners.Contains(foreign.Id),
+                "PatchAll cleanup changed owners");
+            foreign.PatchAll(typeof(RegressionTests).Assembly);
+            Check(_foreignCalls == 2, "foreign prefix lost during timing or cleanup");
+        }
+        finally { foreign.Unpatch(method, HarmonyPatchType.All, foreign.Id); }
     }
 
     private static void StartInstrumentation()
