@@ -21,19 +21,7 @@ public static class RuntimeEntrypoint
             LoadTimeProfilerPatcher.AttachBepInExLogger();
             if (LoadTimeProfilerPatcher.RuntimeInstrumentationNeeded)
             {
-#if DEBUG
-                bool profile = LoadTimeProfilerPatcher.ProfilingEnabled;
-                long started = profile ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-#endif
                 RuntimeHookInstaller.Install();
-#if DEBUG
-                if (profile)
-                {
-                    ReferenceProbes.BeginStartup();
-                    WorkTiming.Record(WorkTiming.CurrentSession, LoadTimeProfilerPatcher.ModGUID, "runtime hook setup",
-                        (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000d / System.Diagnostics.Stopwatch.Frequency, "setup");
-                }
-#endif
             }
 
             if (LoadTimeProfilerPatcher.ProfilingEnabled ||
@@ -76,9 +64,6 @@ public static class RuntimeEntrypoint
                 StartupAcceleration.AbortStartupScope();
             }
 
-#if DEBUG
-            ReferenceProbes.EndStartup();
-#endif
             RuntimeHookInstaller.RemovePluginConstructionHook();
             ProfilerLog.WriteLine("Runtime hook initialization failed: " + ex);
             LoadTimeProfilerPatcher.LogError("Runtime hook initialization failed: " + ex.Message);
@@ -135,20 +120,10 @@ public static class RuntimeEntrypoint
         finally
         {
             _chainloaderStarted = false;
-#if DEBUG
-            ReferenceProbes.EndStartup();
-#endif
             RuntimeHookInstaller.RemovePluginConstructionHook();
         }
 
         ChainloaderCompleted = true;
-#if DEBUG
-        if (LoadTimeProfilerPatcher.ProfilingEnabled)
-        {
-            try { ReferenceProbes.Install(); }
-            catch (Exception ex) { ProfilerLog.WriteWarning("Reference timing unavailable: " + ex.Message); }
-        }
-#endif
         if (LoadTimeProfilerPatcher.TimeoutProtectionEnabled)
         {
             try
@@ -213,9 +188,6 @@ public static class RuntimeEntrypoint
         finally
         {
             _chainloaderStarted = false;
-#if DEBUG
-            ReferenceProbes.EndStartup();
-#endif
             RuntimeHookInstaller.RemovePluginConstructionHook();
             if (LoadTimeProfilerPatcher.StartupAccelerationEnabled)
             {

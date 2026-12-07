@@ -53,9 +53,6 @@ internal static class LifecyclePatches
 
         if (!dedicatedServer && target.ObservesConnectionLogout)
         {
-#if DEBUG
-            Observation.CancelConnection("logout");
-#endif
             ObserveConnectionLogout();
         }
 
@@ -80,9 +77,6 @@ internal static class LifecyclePatches
             DeepLobbyAttributionProfiler.PrepareForActiveSession(method);
         }
 
-#if DEBUG
-        LifecyclePhaseProfiler.BeginTarget(method, target.Label);
-#endif
         DeepLobbyAttributionProfiler.BeginTarget(method);
     }
 
@@ -112,9 +106,6 @@ internal static class LifecyclePatches
         }
 
         DeepLobbyAttributionProfiler.EndTarget(method);
-#if DEBUG
-        LifecyclePhaseProfiler.EndTarget(method);
-#endif
 
         if (completesStartup)
         {

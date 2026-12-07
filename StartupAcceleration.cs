@@ -368,28 +368,15 @@ internal static class StartupAcceleration
                 continue;
             }
 
-#if DEBUG
-            long session = WorkTiming.CurrentSession;
-            long started = session == 0 ? 0 : Stopwatch.GetTimestamp();
-            bool failed = false;
-#endif
             try
             {
                 config.Save();
             }
             catch (Exception ex)
             {
-#if DEBUG
-                failed = true;
-#endif
                 ProfilerLog.WriteWarning(
                     "Config coalescing flush warning for " + config.ConfigFilePath + ": " + ex.Message);
             }
-#if DEBUG
-            if (session != 0)
-                WorkTiming.Record(session, LoadTimeProfilerPatcher.ModGUID, "coalesced config flush",
-                    (Stopwatch.GetTimestamp() - started) * 1000d / Stopwatch.Frequency, failed ? "exception" : "returned");
-#endif
         }
     }
 

@@ -31,22 +31,7 @@ internal sealed class LogPolicy
     {
         _failOpen = failOpen;
         _mods = new Dictionary<string, LogGroups>(mods, StringComparer.Ordinal);
-
-        StringBuilder description = new();
-        if (failOpen) description.Append("configuration unavailable: all logs pass; ");
-        description.Append("default groups=").Append(DefaultGroups).Append("; Unity/unmapped=pass; mods=[");
-        List<string> names = new(_mods.Keys);
-        names.Sort(StringComparer.Ordinal);
-        for (int i = 0; i < names.Count; i++)
-        {
-            if (i > 0) description.Append("; ");
-            description.Append(names[i]).Append('=').Append(_mods[names[i]]);
-        }
-
-        Description = description.Append(']').ToString();
     }
-
-    internal string Description { get; }
 
     internal LogGroups GetModGroups(string guid) => _failOpen ? EveryGroup :
         _mods.TryGetValue(guid, out LogGroups groups) ? groups : DefaultGroups;
@@ -499,7 +484,6 @@ internal sealed class ModConfiguration : IDisposable
             writer.WriteLine();
             writer.WriteLine("[General]");
             writer.WriteLine("# Show loading times in seconds, the longest stages and the slowest measured mods.");
-            writer.WriteLine("# Debug builds also record detailed timings and observe 10 seconds after loading.");
             writer.WriteLine("# Disabling timing leaves the other settings in effect.");
             writer.WriteLine("ProfilingEnabled = true");
             writer.WriteLine("LocalizationCacheEnabled = true");

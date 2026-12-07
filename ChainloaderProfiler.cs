@@ -14,14 +14,10 @@ internal static class ChainloaderProfiler
 {
     private static readonly object Lock = new();
     private static readonly Harmony PluginStartHarmony = new(LoadTimeProfilerPatcher.ModGUID + ".plugin-start");
-    private static readonly Dictionary<string, MutableTiming> Initializations = new(StringComparer.Ordinal);
-    private static readonly Dictionary<string, MutableTiming> Starts = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, (string Name, double Ms)> Initializations = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, (string Name, double Ms)> Starts = new(StringComparer.Ordinal);
     private static readonly Dictionary<MethodBase, PluginIdentity> StartMethods = new();
     private static bool _chainloaderActive;
-    private static long _chainloaderStarted;
-    private static double _preChainloaderMilliseconds;
-    private static double _chainloaderMilliseconds;
-    private static long _startSetupTicks;
 
     internal static void ResetSession()
     {
@@ -30,10 +26,6 @@ internal static class ChainloaderProfiler
             Initializations.Clear();
             Starts.Clear();
             _chainloaderActive = false;
-            _chainloaderStarted = 0L;
-            _preChainloaderMilliseconds = 0d;
-            _chainloaderMilliseconds = 0d;
-            _startSetupTicks = 0L;
         }
     }
 
@@ -47,8 +39,6 @@ internal static class ChainloaderProfiler
         lock (Lock)
         {
             _chainloaderActive = true;
-            _chainloaderStarted = Stopwatch.GetTimestamp();
-            _preChainloaderMilliseconds = TimelineProfiler.GetElapsedSincePatcherStart();
         }
 
         TimelineProfiler.MarkStartup("BepInEx.Chainloader.Start");
@@ -56,15 +46,8 @@ internal static class ChainloaderProfiler
 
     internal static void EndChainloader()
     {
-        long end = Stopwatch.GetTimestamp();
         lock (Lock)
         {
-            if (_chainloaderStarted > 0L)
-            {
-                _chainloaderMilliseconds = TicksToMilliseconds(end - _chainloaderStarted);
-                _chainloaderStarted = 0L;
-            }
-
             _chainloaderActive = false;
         }
 
@@ -100,59 +83,23 @@ internal static class ChainloaderProfiler
         double elapsed = TicksToMilliseconds(Stopwatch.GetTimestamp() - state.StartTimestamp);
         lock (Lock)
         {
-            Add(Initializations, state.Identity.Key, state.Identity, elapsed);
+            Add(Initializations, state.Identity, elapsed);
         }
 
-#if DEBUG
-        long setupStarted = Stopwatch.GetTimestamp();
-        try
-        {
-            InstrumentStart(state.ComponentType, state.Identity);
-        }
-        finally
-        {
-            long elapsedTicks = Stopwatch.GetTimestamp() - setupStarted;
-            lock (Lock) _startSetupTicks += elapsedTicks;
-        }
-#else
         InstrumentStart(state.ComponentType, state.Identity);
-#endif
     }
 
     internal static void AppendStartupReport(ProfileRows rows)
     {
-        TimingSnapshot[] initializations;
-        TimingSnapshot[] starts;
-        double preChainloaderMilliseconds;
-        double chainloaderMilliseconds;
-        double startSetupMilliseconds;
+        (string Name, double Ms)[] initializations, starts;
         lock (Lock)
         {
-            initializations = Initializations.Values.Select(value => value.Snapshot()).ToArray();
-            starts = Starts.Values.Select(value => value.Snapshot()).ToArray();
-            preChainloaderMilliseconds = _preChainloaderMilliseconds;
-            chainloaderMilliseconds = _chainloaderMilliseconds;
-            startSetupMilliseconds = TicksToMilliseconds(_startSetupTicks);
+            initializations = Initializations.Values.ToArray();
+            starts = Starts.Values.ToArray();
         }
 
-        rows.Ranking("Plugin initialization", initializations.Select(t => (t.Identity.DisplayName, t.ElapsedMilliseconds)));
-        rows.Ranking("Plugin Start", starts.Select(t => (t.Identity.DisplayName, t.ElapsedMilliseconds)));
-#if DEBUG
-        double initializationTotal = initializations.Sum(value => value.ElapsedMilliseconds);
-        double chainloaderRemainder = Math.Max(0d, chainloaderMilliseconds - initializationTotal);
-        rows.Fields("chainloader", ("beforeSeconds", preChainloaderMilliseconds), ("elapsedSeconds", chainloaderMilliseconds),
-            ("otherSeconds", chainloaderRemainder), ("pluginStartSetupSeconds", startSetupMilliseconds));
-
-        rows.Table("plugin", "elapsedSeconds", "count", "firstSeconds", "maxSeconds", "phase", "name", "guid");
-        var timings = initializations.Select(t => (Timing: t, Phase: "construction"))
-            .Concat(starts.Select(t => (Timing: t, Phase: "Start")));
-        foreach (var entry in timings.OrderByDescending(item => item.Timing.ElapsedMilliseconds))
-        {
-            TimingSnapshot timing = entry.Timing;
-            rows.Row(timing.ElapsedMilliseconds, timing.Count, timing.FirstMilliseconds, timing.MaxMilliseconds,
-                entry.Phase, timing.Identity.DisplayName, timing.Identity.Key);
-        }
-#endif
+        rows.Ranking("Plugin initialization", initializations);
+        rows.Ranking("Plugin Start", starts);
     }
 
     private static void InstrumentStart(Type componentType, PluginIdentity identity)
@@ -225,7 +172,7 @@ internal static class ChainloaderProfiler
         {
             if (StartMethods.TryGetValue(__originalMethod, out PluginIdentity identity))
             {
-                Add(Starts, identity.Key, identity, elapsed);
+                Add(Starts, identity, elapsed);
             }
         }
 
@@ -244,18 +191,12 @@ internal static class ChainloaderProfiler
     }
 
     private static void Add(
-        Dictionary<string, MutableTiming> timings,
-        string key,
+        Dictionary<string, (string Name, double Ms)> timings,
         PluginIdentity identity,
         double elapsedMilliseconds)
     {
-        if (!timings.TryGetValue(key, out MutableTiming timing))
-        {
-            timing = new MutableTiming(identity);
-            timings[key] = timing;
-        }
-
-        timing.Add(elapsedMilliseconds);
+        timings.TryGetValue(identity.Key, out var previous);
+        timings[identity.Key] = (previous.Name ?? identity.DisplayName, previous.Ms + elapsedMilliseconds);
     }
 
     private static double TicksToMilliseconds(long ticks)
@@ -288,53 +229,6 @@ internal static class ChainloaderProfiler
 
         internal string Key { get; }
         internal string DisplayName { get; }
-    }
-
-    private sealed class MutableTiming
-    {
-        internal MutableTiming(PluginIdentity identity)
-        {
-            Identity = identity;
-        }
-
-        private PluginIdentity Identity { get; }
-        private int Count { get; set; }
-        private double ElapsedMilliseconds { get; set; }
-        private double FirstMilliseconds { get; set; }
-        private double MaxMilliseconds { get; set; }
-
-        internal void Add(double elapsedMilliseconds)
-        {
-#if DEBUG
-            if (Count == 0) FirstMilliseconds = elapsedMilliseconds;
-            MaxMilliseconds = Math.Max(MaxMilliseconds, elapsedMilliseconds);
-            Count++;
-#endif
-            ElapsedMilliseconds += elapsedMilliseconds;
-        }
-
-        internal TimingSnapshot Snapshot()
-        {
-            return new TimingSnapshot(Identity, Count, ElapsedMilliseconds, FirstMilliseconds, MaxMilliseconds);
-        }
-    }
-
-    private readonly struct TimingSnapshot
-    {
-        internal TimingSnapshot(PluginIdentity identity, int count, double elapsedMilliseconds, double firstMilliseconds, double maxMilliseconds)
-        {
-            Identity = identity;
-            Count = count;
-            ElapsedMilliseconds = elapsedMilliseconds;
-            FirstMilliseconds = firstMilliseconds;
-            MaxMilliseconds = maxMilliseconds;
-        }
-
-        internal PluginIdentity Identity { get; }
-        internal int Count { get; }
-        internal double ElapsedMilliseconds { get; }
-        internal double FirstMilliseconds { get; }
-        internal double MaxMilliseconds { get; }
     }
 }
 

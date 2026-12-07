@@ -163,9 +163,6 @@ public static class LoadTimeProfilerPatcher
 
     private static void Shutdown(object? sender, EventArgs args)
     {
-#if DEBUG
-        Observation.Shutdown();
-#endif
         ConfigAutoReload.Dispose();
         ConfigManagerIntegration.Dispose();
         LogFiltering.Disable();

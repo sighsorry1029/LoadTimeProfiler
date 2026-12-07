@@ -12,28 +12,27 @@ namespace LoadTimeProfiler;
 
 internal static class DeepLobbyAttributionProfiler
 {
-    private const string ObjectDbLabel = "ObjectDB.Awake";
-    private const string ZNetSceneLabel = "ZNetScene.Awake";
     private static readonly object Lock = new();
     private static readonly Harmony InstrumentationHarmony = new(LoadTimeProfilerPatcher.ModGUID + ".deep-lobby-attribution");
-    private static readonly Dictionary<MethodBase, string> TargetLabels = BuildTargetLabels();
+    private static readonly MethodBase[] Targets = new[]
+    {
+        AccessTools.Method(typeof(ObjectDB), "Awake"),
+        AccessTools.Method(typeof(ZNetScene), "Awake")
+    }.OfType<MethodBase>().ToArray();
     private static readonly Dictionary<MethodBase, PluginIdentity> CallbackOwners = new();
-    private static readonly Dictionary<string, PluginAggregate> PluginTimings = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, (string Name, double Ms)> PluginTimings = new(StringComparer.Ordinal);
 
     [ThreadStatic]
-    private static Stack<PhaseState>? _activePhases;
+    private static Stack<(MethodBase Target, int CallbackDepth)>? _activePhases;
 
     [ThreadStatic]
     private static Stack<CallbackState>? _activeCallbacks;
-
-    private static PreparationSummary _lastPreparation;
 
     internal static void ResetSession()
     {
         lock (Lock)
         {
             PluginTimings.Clear();
-            _lastPreparation = default;
         }
 
         _activePhases?.Clear();
@@ -42,20 +41,12 @@ internal static class DeepLobbyAttributionProfiler
 
     internal static void PrepareForActiveSession(MethodBase? activePreparationMethod = null)
     {
-#if DEBUG
-        long started = Stopwatch.GetTimestamp();
-#endif
         HashSet<MethodBase> blockedMethods = LoadTimeProfilerPatcher.IsDedicatedServer
             ? new HashSet<MethodBase>()
             : GetCurrentMethodBlocklist(activePreparationMethod);
         PluginResolver resolver = PluginResolver.Create();
         HashSet<MethodBase> seenCandidates = new();
-        int installed = 0;
-        int alreadyInstrumented = 0;
-        int skipped = 0;
-        int failed = 0;
-
-        foreach (MethodBase target in TargetLabels.Keys)
+        foreach (MethodBase target in Targets)
         {
             Patches? patchInfo;
             try
@@ -64,7 +55,6 @@ internal static class DeepLobbyAttributionProfiler
             }
             catch (Exception ex)
             {
-                failed++;
                 ProfilerLog.WriteLine($"Deep attribution warning: could not inspect {FormatMethodName(target)}: {ex.Message}");
                 continue;
             }
@@ -84,7 +74,6 @@ internal static class DeepLobbyAttributionProfiler
 
                 if (!CanInstrument(patchMethod, blockedMethods))
                 {
-                    skipped++;
                     continue;
                 }
 
@@ -93,7 +82,6 @@ internal static class DeepLobbyAttributionProfiler
                 {
                     if (CallbackOwners.ContainsKey(patchMethod))
                     {
-                        alreadyInstrumented++;
                         continue;
                     }
 
@@ -112,11 +100,9 @@ internal static class DeepLobbyAttributionProfiler
                         {
                             priority = int.MinValue
                         });
-                    installed++;
                 }
                 catch (Exception ex)
                 {
-                    failed++;
                     lock (Lock)
                     {
                         CallbackOwners.Remove(patchMethod);
@@ -126,14 +112,6 @@ internal static class DeepLobbyAttributionProfiler
                 }
             }
         }
-
-#if DEBUG
-        double elapsed = TicksToMilliseconds(Stopwatch.GetTimestamp() - started);
-        lock (Lock)
-        {
-            _lastPreparation = new PreparationSummary(installed, alreadyInstrumented, skipped, failed, elapsed);
-        }
-#endif
     }
 
     internal static void BeginTarget(MethodBase target)
@@ -141,20 +119,19 @@ internal static class DeepLobbyAttributionProfiler
         ProfileSession session = LoadTimeProfilerPatcher.IsDedicatedServer
             ? ProfileSession.Startup
             : ProfileSession.Connection;
-        if (!TargetLabels.TryGetValue(target, out string label) ||
+        if (!Targets.Contains(target) ||
             !TimelineProfiler.IsActive(session))
         {
             return;
         }
 
-        (_activePhases ??= new Stack<PhaseState>()).Push(
-            new PhaseState(target, label, _activeCallbacks?.Count ?? 0));
+        (_activePhases ??= new()).Push((target, _activeCallbacks?.Count ?? 0));
     }
 
     internal static void EndTarget(MethodBase target)
     {
         // Lifecycle finalizers also run for targets that never opened a deep scope.
-        if (!TargetLabels.ContainsKey(target))
+        if (!Targets.Contains(target))
         {
             return;
         }
@@ -164,7 +141,7 @@ internal static class DeepLobbyAttributionProfiler
             return;
         }
 
-        PhaseState state = _activePhases.Peek();
+        var state = _activePhases.Peek();
         if (state.Target != target)
         {
             _activePhases.Clear();
@@ -182,27 +159,13 @@ internal static class DeepLobbyAttributionProfiler
 
     internal static void AppendReport(ProfileRows rows)
     {
-        PluginSnapshot[] plugins;
-        PreparationSummary preparation;
+        (string Name, double Ms)[] plugins;
         lock (Lock)
         {
-            plugins = PluginTimings.Values.Select(value => value.Snapshot()).ToArray();
-            preparation = _lastPreparation;
+            plugins = PluginTimings.Values.ToArray();
         }
 
-        rows.Ranking("Mod callbacks", plugins.Select(p => (p.Identity.DisplayName, p.TotalMilliseconds)));
-#if DEBUG
-        rows.Fields("deepSetup", ("installed", preparation.Installed), ("existing", preparation.AlreadyInstrumented),
-            ("skipped", preparation.Skipped), ("failed", preparation.Failed), ("elapsedSeconds", preparation.ElapsedMilliseconds));
-        rows.Table("deepPlugin", "exclusiveSeconds", "objectDbSeconds", "zNetSceneSeconds", "count", "firstSeconds", "maxSeconds", "name", "id");
-        foreach (PluginSnapshot plugin in plugins.OrderByDescending(value => value.TotalMilliseconds)
-                     .ThenBy(value => value.Identity.DisplayName, StringComparer.Ordinal))
-        {
-            rows.Row(plugin.TotalMilliseconds, plugin.GetPhaseMilliseconds(ObjectDbLabel),
-                plugin.GetPhaseMilliseconds(ZNetSceneLabel), plugin.Count, plugin.First, plugin.Maximum,
-                plugin.Identity.DisplayName, plugin.Identity.Key);
-        }
-#endif
+        rows.Ranking("Mod callbacks", plugins);
     }
 
     private static void ProfiledCallbackPrefix(MethodBase __originalMethod, out CallbackState? __state)
@@ -222,8 +185,7 @@ internal static class DeepLobbyAttributionProfiler
             }
         }
 
-        PhaseState phase = _activePhases.Peek();
-        CallbackState state = new(identity, phase.Label, Stopwatch.GetTimestamp());
+        CallbackState state = new(identity, Stopwatch.GetTimestamp());
         (_activeCallbacks ??= new Stack<CallbackState>()).Push(state);
         __state = state;
     }
@@ -245,13 +207,9 @@ internal static class DeepLobbyAttributionProfiler
         double exclusiveMilliseconds = TicksToMilliseconds(exclusiveTicks);
         lock (Lock)
         {
-            if (!PluginTimings.TryGetValue(__state.Identity.Key, out PluginAggregate aggregate))
-            {
-                aggregate = new PluginAggregate(__state.Identity);
-                PluginTimings[__state.Identity.Key] = aggregate;
-            }
-
-            aggregate.Add(__state.PhaseLabel, exclusiveMilliseconds);
+            PluginIdentity identity = __state.Identity;
+            PluginTimings.TryGetValue(identity.Key, out var previous);
+            PluginTimings[identity.Key] = (previous.Name ?? identity.DisplayName, previous.Ms + exclusiveMilliseconds);
         }
 
         return __exception;
@@ -284,23 +242,6 @@ internal static class DeepLobbyAttributionProfiler
         }
 
         return true;
-    }
-
-    private static Dictionary<MethodBase, string> BuildTargetLabels()
-    {
-        Dictionary<MethodBase, string> targets = new();
-        AddTarget(targets, typeof(ObjectDB), "Awake", ObjectDbLabel);
-        AddTarget(targets, typeof(ZNetScene), "Awake", ZNetSceneLabel);
-        return targets;
-    }
-
-    private static void AddTarget(Dictionary<MethodBase, string> targets, Type type, string methodName, string label)
-    {
-        MethodBase? method = AccessTools.Method(type, methodName);
-        if (method != null)
-        {
-            targets[method] = label;
-        }
     }
 
     private static HashSet<MethodBase> GetCurrentMethodBlocklist(MethodBase? activeMethod)
@@ -503,62 +444,15 @@ internal static class DeepLobbyAttributionProfiler
 
     private sealed class CallbackState
     {
-        internal CallbackState(PluginIdentity identity, string phaseLabel, long startTimestamp)
+        internal CallbackState(PluginIdentity identity, long startTimestamp)
         {
             Identity = identity;
-            PhaseLabel = phaseLabel;
             StartTimestamp = startTimestamp;
         }
 
         internal PluginIdentity Identity { get; }
-        internal string PhaseLabel { get; }
         internal long StartTimestamp { get; }
         internal long ChildTicks { get; set; }
-    }
-
-    private sealed class PhaseState
-    {
-        internal PhaseState(MethodBase target, string label, int callbackDepth)
-        {
-            Target = target;
-            Label = label;
-            CallbackDepth = callbackDepth;
-        }
-
-        internal MethodBase Target { get; }
-        internal string Label { get; }
-        internal int CallbackDepth { get; }
-    }
-
-    private sealed class PluginAggregate
-    {
-        private readonly Dictionary<string, double> _phases = new(StringComparer.Ordinal);
-
-        internal PluginAggregate(PluginIdentity identity)
-        {
-            Identity = identity;
-        }
-
-        private PluginIdentity Identity { get; }
-        private int _count = 0;
-        private double _first = 0, _maximum = 0;
-
-        internal void Add(string phaseLabel, double elapsedMilliseconds)
-        {
-#if DEBUG
-            if (_count++ == 0) _first = elapsedMilliseconds;
-            _maximum = Math.Max(_maximum, elapsedMilliseconds);
-#endif
-            _phases.TryGetValue(phaseLabel, out double elapsed);
-            _phases[phaseLabel] = elapsed + elapsedMilliseconds;
-        }
-
-        internal PluginSnapshot Snapshot()
-        {
-            return new PluginSnapshot(
-                Identity, _count, _first, _maximum,
-                _phases.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
-        }
     }
 
     private readonly struct PluginIdentity
@@ -571,51 +465,5 @@ internal static class DeepLobbyAttributionProfiler
 
         internal string Key { get; }
         internal string DisplayName { get; }
-    }
-
-    private readonly struct PluginSnapshot
-    {
-        private readonly IReadOnlyDictionary<string, double> _phases;
-
-        internal int Count { get; }
-        internal double First { get; }
-        internal double Maximum { get; }
-
-        internal PluginSnapshot(PluginIdentity identity, int count, double first, double maximum,
-            IReadOnlyDictionary<string, double> phases)
-        {
-            Identity = identity;
-            Count = count;
-            First = first;
-            Maximum = maximum;
-            _phases = phases;
-            TotalMilliseconds = phases.Values.Sum();
-        }
-
-        internal PluginIdentity Identity { get; }
-        internal double TotalMilliseconds { get; }
-
-        internal double GetPhaseMilliseconds(string phaseLabel)
-        {
-            return _phases.TryGetValue(phaseLabel, out double elapsed) ? elapsed : 0d;
-        }
-    }
-
-    private readonly struct PreparationSummary
-    {
-        internal PreparationSummary(int installed, int alreadyInstrumented, int skipped, int failed, double elapsedMilliseconds)
-        {
-            Installed = installed;
-            AlreadyInstrumented = alreadyInstrumented;
-            Skipped = skipped;
-            Failed = failed;
-            ElapsedMilliseconds = elapsedMilliseconds;
-        }
-
-        internal int Installed { get; }
-        internal int AlreadyInstrumented { get; }
-        internal int Skipped { get; }
-        internal int Failed { get; }
-        internal double ElapsedMilliseconds { get; }
     }
 }

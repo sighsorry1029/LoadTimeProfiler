@@ -52,7 +52,7 @@ internal static class LogFilteringTests
         Run("invalid initial entries use defaults while valid siblings apply", MalformedStartup);
         Run("unknown sections and keys are ignored without rewriting", UnknownSections);
         Run("mod policies use exact GUID identity", ExactSourcePolicies);
-        Run("mod policy report descriptions are deterministic", PolicyDescriptions);
+        Run("reordering mod policies preserves the settings revision", PolicyOrdering);
         Run("all 16 group combinations preserve mapped severities", GroupCombinations);
         Run("explicit reload applies edits without rewriting them", ReloadWithoutRewrite);
         Run("startup settings remain fixed while logging reloads", StartupSettingsStayFixed);
@@ -67,7 +67,6 @@ internal static class LogFilteringTests
         Run("invalid UI values leave the file and snapshot unchanged", UiInvalidValues);
         Run("UI file failures leave the file and snapshot unchanged", UiFileFailures);
         Run("UI saves serialize with reload and publish each change once", UiReloadConcurrency);
-        Run("completed reports retain start and end settings snapshots", ReportBoundarySnapshots);
         Run("invalid reload entries retain previous values while valid siblings apply", InvalidReload);
         Run("automatic reload handles replacement saves", ReplacementSave);
         Run("deleted configuration retains settings and recreation resumes reload", DeletedConfiguration);
@@ -700,30 +699,21 @@ internal static class LogFilteringTests
         finally { DisposeConfig(config); }
     }
 
-    private static void PolicyDescriptions()
+    private static void PolicyOrdering()
     {
-        string firstPath = PathFor("description-first");
-        string secondPath = PathFor("description-second");
-        File.WriteAllText(firstPath, Config("org.zulu = Information\norg.alpha = Errors, Warnings\n"));
-        File.WriteAllText(secondPath, Config("org.alpha = Errors, Warnings\norg.zulu = Information\n"));
-        object first = NewConfig(firstPath);
-        object second = NewConfig(secondPath);
+        string path = PathFor("policy-order");
+        File.WriteAllText(path, Config("org.zulu = Information\norg.alpha = Errors, Warnings\n"));
+        object config = NewConfig(path);
         try
         {
-            string firstDescription = (string)Value(Value(Snapshot(first), "Logging"), "Description");
-            string secondDescription = (string)Value(Value(Snapshot(second), "Logging"), "Description");
-            Check(firstDescription == secondDescription, "Equivalent policies produce different report descriptions.");
-            Check(firstDescription.IndexOf("org.alpha=", StringComparison.Ordinal) >= 0 &&
-                  firstDescription.IndexOf("org.alpha=", StringComparison.Ordinal) < firstDescription.IndexOf("org.zulu=", StringComparison.Ordinal),
-                "Source overrides are not reported in a stable ordinal order.");
-            object previous = Snapshot(first);
-            File.WriteAllText(firstPath, "# changed source order only\n" + File.ReadAllText(secondPath));
-            Reload(first);
-            Check(Convert.ToInt64(Value(Snapshot(first), "Revision")) == Convert.ToInt64(Value(previous, "Revision")),
-                "Cosmetic source ordering created a new settings revision.");
+            object previous = Snapshot(config);
+            File.WriteAllText(path, Config("org.alpha = Errors, Warnings\norg.zulu = Information\n"));
+            Reload(config);
+            Check(ReferenceEquals(previous, Snapshot(config)), "Cosmetic source ordering replaced settings.");
         }
-        finally { DisposeConfig(first); DisposeConfig(second); }
+        finally { DisposeConfig(config); }
     }
+
     private static void ReloadWithoutRewrite()
     {
         string path = PathFor("reload");
@@ -850,55 +840,6 @@ internal static class LogFilteringTests
                 Check(notices == 1, "Restoring the startup value unnecessarily required another restart.");
             }
             finally { DisposeConfig(config); }
-        }
-    }
-    private static void ReportBoundarySnapshots()
-    {
-        string path = PathFor("report-boundaries");
-        File.WriteAllText(path, Config("mod.fixture = Warnings\n"));
-        object config = NewConfig(path);
-        FieldInfo configurationField = T("LoadTimeProfilerPatcher").GetField("_configuration", Any);
-        object previousConfig = configurationField.GetValue(null);
-        try
-        {
-            configurationField.SetValue(null, config);
-            object atStart = Snapshot(config);
-            string startHooks = (string)Call("LogFiltering", "DescribeHooks");
-            object session = Activator.CreateInstance(T("TimelineProfiler+SessionState"), Any, null,
-                new[] { Enum.Parse(T("ProfileSession"), "Connection"), (object)"report snapshot fixture" }, null);
-            Invoke(session, "Begin", 100d, null, null, null);
-
-            File.WriteAllText(path, Config("mod.fixture = Information\n"));
-            Reload(config);
-            object atEnd = Snapshot(config);
-            string endHooks = (string)Call("LogFiltering", "DescribeHooks");
-            object report = Invoke(session, "Complete", 150d, "fixture complete");
-
-            File.WriteAllText(path, Config("mod.fixture = None\n"));
-            Reload(config);
-            object latest = Snapshot(config);
-            object reportStart = Value(report, "StartSettings");
-            object reportEnd = Value(report, "EndSettings");
-            long startRevision = Convert.ToInt64(Value(atStart, "Revision"));
-            long endRevision = Convert.ToInt64(Value(atEnd, "Revision"));
-            long latestRevision = Convert.ToInt64(Value(latest, "Revision"));
-            Check(startRevision < endRevision && endRevision < latestRevision, "Fixture edits did not create three distinct semantic settings revisions.");
-            Check(Convert.ToInt64(Value(reportStart, "Revision")) == startRevision &&
-                  Convert.ToInt64(Value(reportEnd, "Revision")) == endRevision,
-                "The completed report reads current settings instead of its boundary revisions.");
-            Check(Allows(reportStart, "mod.fixture", LogLevel.Warning) && !Allows(reportStart, "mod.fixture", LogLevel.Info) &&
-                  Allows(reportEnd, "mod.fixture", LogLevel.Info) && !Allows(reportEnd, "mod.fixture", LogLevel.Debug),
-                "A later reload changed the report's captured start or end logging policy.");
-            Check((string)Value(Value(reportStart, "Logging"), "Description") == (string)Value(Value(atStart, "Logging"), "Description") &&
-                  (string)Value(Value(reportEnd, "Logging"), "Description") == (string)Value(Value(atEnd, "Logging"), "Description"),
-                "The report lost the policy descriptions captured at its boundaries.");
-            Check((string)Value(report, "StartHooks") == startHooks && (string)Value(report, "EndHooks") == endHooks,
-                "The report's hook metadata changed after completion.");
-        }
-        finally
-        {
-            configurationField.SetValue(null, previousConfig);
-            DisposeConfig(config);
         }
     }
     private static void SnapshotConcurrency()

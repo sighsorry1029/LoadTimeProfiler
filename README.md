@@ -25,7 +25,7 @@ The top of the log shows startup time and the latest world entry in seconds. Eac
 Edit `BepInEx/config/sighsorry.LoadTimeProfiler.cfg`. Changes under `[General]` take effect after restarting the game or server.
 
 - **Profiling.** Leave `ProfilingEnabled = true` to measure startup, world entry, plugin initialization and selected Harmony callbacks. Timing hooks can add loading time. Set it to `false` to stop profiling while keeping the other features available.
-- **Reports.** Each process writes one text log. The optional PowerShell reader exports totals, stages and mod rankings to CSV. Developer builds include additional timing tables.
+- **Reports.** Each process writes one text log. The optional PowerShell reader exports totals, stages and mod rankings to CSV. Debug and Release both write the same compact report.
 - **Startup.** Translation caching and batching of automatic config writes are on by default.
 - **Connection timeouts.** `TimeoutProtectionSeconds` sets a local minimum of 120 seconds by default for supported connections and mod send queues. Set it to `0` to disable it. Configure each endpoint where you want protection.
 - **Server config edits.** Set `ConfigAutoReloadEnabled = true` and restart once. After that, saving another mod's registered BepInEx cfg file reloads its values locally. Each mod determines which changes take effect during play.
@@ -43,4 +43,4 @@ If you use any of these mods, set the following under `[General]` and restart so
 | LocalizationCache | `LocalizationCacheEnabled = false` |
 | TimeoutLimit | `TimeoutProtectionSeconds = 0` |
 
-[Measurement details and optional mod integration](https://github.com/sighsorry1029/LoadTimeProfiler/blob/main/MEASUREMENTS.md) · [GitHub repository](https://github.com/sighsorry1029/LoadTimeProfiler)
+[Measurement details and CSV export](https://github.com/sighsorry1029/LoadTimeProfiler/blob/main/MEASUREMENTS.md) · [GitHub repository](https://github.com/sighsorry1029/LoadTimeProfiler)

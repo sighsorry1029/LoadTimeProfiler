@@ -139,15 +139,6 @@ internal static class LogFiltering
         }
     }
 
-    // Used only at session boundaries, never in a logging prefix.
-    internal static string DescribeHooks()
-    {
-        string? conflict = Volatile.Read(ref _conflict);
-        if (conflict != null) return "disabled (conflict: " + conflict + ")";
-        return "Manual=" + (Volatile.Read(ref _config) != null) +
-               "; mod GUID=" + (_ownershipHarmony != null);
-    }
-
     internal static void Report(string message) => LoadTimeProfilerPatcher.LogWarning(message);
     internal static void RemovePatches(Harmony harmony)
     {

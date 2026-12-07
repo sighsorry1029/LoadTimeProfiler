@@ -47,12 +47,7 @@ internal static class ProfilerLog
                 _writer.WriteLine("Stages include waits. Mod times overlap stages. Do not add them to the total.");
                 _writer.WriteLine("Mod lists show up to 10 entries of 0.01 s or more. Callbacks cover ObjectDB and ZNetScene Awake.");
                 _writer.WriteLine("Report format: 2");
-#if DEBUG
-                _writer.WriteLine("Build: Debug");
-                _writer.WriteLine($"BepInEx: {typeof(BaseUnityPlugin).Assembly.GetName().Version}");
-#else
                 _writer.WriteLine("Build: Standard");
-#endif
                 _writer.WriteLine();
             }
             catch (Exception ex)

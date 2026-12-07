@@ -97,6 +97,12 @@ try {
         $ranks[3].Session -ne 'Connection/1' -or $ranks[3].Seconds -ne 0.58) { throw 'Ranking parsing failed.' }
     $raw = & $reader $debugLog -Section work
     if ($raw.totalSeconds -ne 0.000123 -or $raw.plugin -cne 'A\B') { throw 'Debug detail parsing failed.' }
+    # The branch label changed independently of the compiler configuration.
+    [IO.File]::WriteAllLines($debugLog, ($detail -replace 'Build: Debug','Build: Detailed' -replace '\|', [char]9))
+    $branch = @(& $reader $debugLog)
+    if ($branch.Count -ne 1 -or $branch[0].Build -ne 'Detailed' -or $branch[0].TotalSeconds -ne $server.TotalSeconds) {
+        throw 'Detailed branch compatibility failed.'
+    }
     'Report reader tests passed.'
 } finally {
     [Threading.Thread]::CurrentThread.CurrentCulture = $original

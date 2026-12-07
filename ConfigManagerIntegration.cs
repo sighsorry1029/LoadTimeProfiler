@@ -68,7 +68,6 @@ internal static class ConfigManagerIntegration
                     value => configuration.SetSettingValue(section, key, value));
 
             AddSetting("General", "ProfilingEnabled", "Show loading times in seconds, the longest stages and the slowest measured mods. " +
-                "Debug builds also record detailed timings and observe 10 seconds after loading. " +
                 "Disabling timing leaves other settings in effect. Restart required.", typeof(bool), true);
             AddSetting("General", "LocalizationCacheEnabled", "Cache supported localization work. Restart required.",
                 typeof(bool), true);
