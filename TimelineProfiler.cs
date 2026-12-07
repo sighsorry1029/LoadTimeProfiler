@@ -49,9 +49,7 @@ internal static class TimelineProfiler
             return;
         }
 
-#if DEBUG
         LifecyclePhaseProfiler.ResetSession(ProfileSession.Startup);
-#endif
         ChainloaderProfiler.ResetSession();
         if (dedicatedServer)
         {
@@ -68,9 +66,7 @@ internal static class TimelineProfiler
             Startup.AddMilestone("LoadTimeProfiler.Patcher.Patch", started);
             Startup.AddMilestone("LoadTimeProfiler.Patcher initialized", now);
         }
-#if DEBUG
         Observation.Begin(ProfileSession.Startup, Startup.Generation, started);
-#endif
     }
 
     internal static bool BeginConnection(string label, bool restartActive)
@@ -79,9 +75,7 @@ internal static class TimelineProfiler
         if (restartActive) CancelConnection("superseded by " + label);
         if (IsActive(ProfileSession.Connection)) return false;
 
-#if DEBUG
         LifecyclePhaseProfiler.ResetSession(ProfileSession.Connection);
-#endif
         DeepLobbyAttributionProfiler.ResetSession();
         double now = NowMilliseconds();
         int generation;
@@ -92,9 +86,7 @@ internal static class TimelineProfiler
             generation = Connection.Generation;
             Connection.AddMilestone(label, now);
         }
-#if DEBUG
         Observation.Begin(ProfileSession.Connection, generation, now);
-#endif
         return true;
     }
 
@@ -272,9 +264,7 @@ internal static class TimelineProfiler
             snapshot = state.Complete(now, result);
         }
 
-#if DEBUG
         Action? writeWork = Observation.Finish(snapshot.Session, snapshot.Generation, result, now);
-#endif
         if (deferReport &&
             TryDeferReport(snapshot))
         {
@@ -282,9 +272,7 @@ internal static class TimelineProfiler
         }
 
         WriteReportSafely(snapshot);
-#if DEBUG
         writeWork?.Invoke();
-#endif
     }
 
     private static bool TryDeferReport(
@@ -371,7 +359,6 @@ internal static class TimelineProfiler
         if (!string.IsNullOrEmpty(snapshot.FailureReason)) rows.Line("Reason: " + snapshot.FailureReason);
         if (!reportDataCurrent) rows.Line("A newer session started before the mod breakdown was available.");
         AppendStages(rows, snapshot);
-#if DEBUG
         var lifecycleExecutionTimes = reportDataCurrent
             ? LifecyclePhaseProfiler.SnapshotSingleExecutionTimes(snapshot.Session)
             : new Dictionary<string, double>();
@@ -397,20 +384,16 @@ internal static class TimelineProfiler
             ("afterDecisionSeconds", decision.HasValue ? Math.Max(0d, snapshot.TotalMilliseconds - decision.Value) : (double?)null));
 
         AppendMilestones(rows, snapshot.Milestones, lifecycleExecutionTimes);
-#endif
         if (reportDataCurrent)
         {
             if (snapshot.Session == ProfileSession.Startup)
                 ChainloaderProfiler.AppendStartupReport(rows);
 
-#if DEBUG
             LifecyclePhaseProfiler.AppendSessionReport(snapshot.Session, rows);
-#endif
             if (snapshot.Session == ProfileSession.Connection || LoadTimeProfilerPatcher.IsDedicatedServer)
                 DeepLobbyAttributionProfiler.AppendReport(rows);
         }
 
-#if DEBUG
         string? startPolicy = snapshot.StartSettings?.Logging.Description;
         string? endPolicy = snapshot.EndSettings?.Logging.Description;
         if (startPolicy != endPolicy)
@@ -428,7 +411,6 @@ internal static class TimelineProfiler
                 rows.Row(info.Metadata.GUID, info.Metadata.Version?.ToString());
         }
 
-#endif
         rows.Write();
         ProfilerLog.UpdateTotal(snapshot.Session, snapshot.Generation, time + status);
         LoadTimeProfilerPatcher.LogInfo($"{snapshot.Name} profile {snapshot.Result}: {FormatTiming(snapshot.TotalMilliseconds)}. See {ProfilerLog.FilePath}.");
@@ -489,7 +471,6 @@ internal static class TimelineProfiler
         _ => from + " to " + to
     };
 
-#if DEBUG
     private static void AppendMilestones(ProfileRows rows, Milestone[] milestones,
         IReadOnlyDictionary<string, double> lifecycleExecutionTimes)
     {
@@ -508,7 +489,6 @@ internal static class TimelineProfiler
         }
     }
 
-#endif
 
     private static SessionState GetState(ProfileSession session)
     {

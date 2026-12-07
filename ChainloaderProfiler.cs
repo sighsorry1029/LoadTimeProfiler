@@ -103,7 +103,6 @@ internal static class ChainloaderProfiler
             Add(Initializations, state.Identity.Key, state.Identity, elapsed);
         }
 
-#if DEBUG
         long setupStarted = Stopwatch.GetTimestamp();
         try
         {
@@ -114,9 +113,6 @@ internal static class ChainloaderProfiler
             long elapsedTicks = Stopwatch.GetTimestamp() - setupStarted;
             lock (Lock) _startSetupTicks += elapsedTicks;
         }
-#else
-        InstrumentStart(state.ComponentType, state.Identity);
-#endif
     }
 
     internal static void AppendStartupReport(ProfileRows rows)
@@ -137,7 +133,6 @@ internal static class ChainloaderProfiler
 
         rows.Ranking("Plugin initialization", initializations.Select(t => (t.Identity.DisplayName, t.ElapsedMilliseconds)));
         rows.Ranking("Plugin Start", starts.Select(t => (t.Identity.DisplayName, t.ElapsedMilliseconds)));
-#if DEBUG
         double initializationTotal = initializations.Sum(value => value.ElapsedMilliseconds);
         double chainloaderRemainder = Math.Max(0d, chainloaderMilliseconds - initializationTotal);
         rows.Fields("chainloader", ("beforeSeconds", preChainloaderMilliseconds), ("elapsedSeconds", chainloaderMilliseconds),
@@ -152,7 +147,6 @@ internal static class ChainloaderProfiler
             rows.Row(timing.ElapsedMilliseconds, timing.Count, timing.FirstMilliseconds, timing.MaxMilliseconds,
                 entry.Phase, timing.Identity.DisplayName, timing.Identity.Key);
         }
-#endif
     }
 
     private static void InstrumentStart(Type componentType, PluginIdentity identity)
@@ -305,11 +299,9 @@ internal static class ChainloaderProfiler
 
         internal void Add(double elapsedMilliseconds)
         {
-#if DEBUG
             if (Count == 0) FirstMilliseconds = elapsedMilliseconds;
             MaxMilliseconds = Math.Max(MaxMilliseconds, elapsedMilliseconds);
             Count++;
-#endif
             ElapsedMilliseconds += elapsedMilliseconds;
         }
 

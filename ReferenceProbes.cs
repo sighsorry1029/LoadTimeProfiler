@@ -1,4 +1,3 @@
-#if DEBUG
 using System;
 using System.Diagnostics;
 using System.Linq;
@@ -136,4 +135,3 @@ internal static class ReferenceProbes
             Elapsed(__state.Start), __exception != null ? "exception" : __result ? "reuse" : "not reused");
     }
 }
-#endif

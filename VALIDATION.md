@@ -1,5 +1,13 @@
 # LoadTimeProfiler 검증 기록
 
+## 2026-12-07 — 상세 계측 전용 브랜치
+
+`codex/detailed-profiling`은 빌드 구성과 무관하게 상세 계측을 포함합니다. 로그의 `Build: Detailed`는 계측 종류를 뜻합니다. 과거 기록의 Debug 전용 구분은 이 브랜치에 적용되지 않습니다.
+
+- Debug와 DEBUG 기호를 뺀 별도 검사본에서 각각 회귀 18건을 통과했습니다. 실제 Release 패키지는 만들지 않았습니다.
+- 로그·설정 40건, 자동 리로드 22건, 분석 스크립트 및 격리 Unity 클라이언트 검사를 통과했습니다.
+- Valheim 1.0.32 로컬 호스트에서 상세 보고서, 참고표 계측 18개, 월드 콜백 89개와 약 10초의 추가 관찰을 확인했습니다. 원격 접속과 전용 서버 월드 로딩은 이번 분리 작업에서 검증하지 않았습니다.
+
 ## 2026-12-07 — 초 단위 요약과 개발용 상세 보고서 형식 2
 
 일반용 출력은 Debug 구성에 `-p:DefineConstants=TRACE -p:DeployToGame=false -p:OutputPath=bin/CompactCheck/ -p:IntermediateOutputPath=obj/CompactCheck/`를 지정해 별도로 검증했습니다. Release의 DefineConstants도 TRACE입니다. 실제 Release 빌드나 패키징은 수행하지 않았습니다.

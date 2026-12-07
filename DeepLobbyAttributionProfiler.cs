@@ -42,9 +42,7 @@ internal static class DeepLobbyAttributionProfiler
 
     internal static void PrepareForActiveSession(MethodBase? activePreparationMethod = null)
     {
-#if DEBUG
         long started = Stopwatch.GetTimestamp();
-#endif
         HashSet<MethodBase> blockedMethods = LoadTimeProfilerPatcher.IsDedicatedServer
             ? new HashSet<MethodBase>()
             : GetCurrentMethodBlocklist(activePreparationMethod);
@@ -127,13 +125,11 @@ internal static class DeepLobbyAttributionProfiler
             }
         }
 
-#if DEBUG
         double elapsed = TicksToMilliseconds(Stopwatch.GetTimestamp() - started);
         lock (Lock)
         {
             _lastPreparation = new PreparationSummary(installed, alreadyInstrumented, skipped, failed, elapsed);
         }
-#endif
     }
 
     internal static void BeginTarget(MethodBase target)
@@ -191,7 +187,6 @@ internal static class DeepLobbyAttributionProfiler
         }
 
         rows.Ranking("Mod callbacks", plugins.Select(p => (p.Identity.DisplayName, p.TotalMilliseconds)));
-#if DEBUG
         rows.Fields("deepSetup", ("installed", preparation.Installed), ("existing", preparation.AlreadyInstrumented),
             ("skipped", preparation.Skipped), ("failed", preparation.Failed), ("elapsedSeconds", preparation.ElapsedMilliseconds));
         rows.Table("deepPlugin", "exclusiveSeconds", "objectDbSeconds", "zNetSceneSeconds", "count", "firstSeconds", "maxSeconds", "name", "id");
@@ -202,7 +197,6 @@ internal static class DeepLobbyAttributionProfiler
                 plugin.GetPhaseMilliseconds(ZNetSceneLabel), plugin.Count, plugin.First, plugin.Maximum,
                 plugin.Identity.DisplayName, plugin.Identity.Key);
         }
-#endif
     }
 
     private static void ProfiledCallbackPrefix(MethodBase __originalMethod, out CallbackState? __state)
@@ -545,10 +539,8 @@ internal static class DeepLobbyAttributionProfiler
 
         internal void Add(string phaseLabel, double elapsedMilliseconds)
         {
-#if DEBUG
             if (_count++ == 0) _first = elapsedMilliseconds;
             _maximum = Math.Max(_maximum, elapsedMilliseconds);
-#endif
             _phases.TryGetValue(phaseLabel, out double elapsed);
             _phases[phaseLabel] = elapsed + elapsedMilliseconds;
         }

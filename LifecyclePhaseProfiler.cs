@@ -1,4 +1,3 @@
-#if DEBUG
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -186,5 +185,3 @@ internal static class LifecyclePhaseProfiler
         internal double ElapsedMilliseconds { get; }
     }
 }
-
-#endif

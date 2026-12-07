@@ -9,21 +9,21 @@ If a test build wrote `ProfilingMode`, an explicit valid `ProfilingEnabled` take
 - **Start to Lobby** begins in the preloader patch callback. It excludes process creation and earlier bootstrap work. It ends when `FejdStartup.Start` returns. Intro playback and menu input can continue afterward.
 - **Lobby to World** starts at `TransitionToMainScene`. A direct call to `LoadMainScene` starts a session only if none is running. Compare matching entry points. The total ends at the return of `Game.SpawnPlayer`.
 - **Server Startup** ends at `ZNet.OnGenerationFinished`. Dedicated servers have no local player readiness check.
-- **Additional Debug measurements** use the same clock. On a client or local host, readiness is the first sample at or after spawn with both a local player and a heightmap at that position. Input, remote synchronization and delayed mod work may still be pending. The profiler samples for 10 seconds after successful spawn or dedicated server startup. It reports the longest gap between consecutive full frame samples, including waits and unrelated work. A stalled frame may end the observation late. Readiness must be observed within the window.
+- **Additional measurements** use the same clock. On a client or local host, readiness is the first sample at or after spawn with both a local player and a heightmap at that position. Input, remote synchronization and delayed mod work may still be pending. The profiler samples for 10 seconds after successful spawn or dedicated server startup. It reports the longest gap between consecutive full frame samples, including waits and unrelated work. A stalled frame may end the observation late. Readiness must be observed within the window.
 
-Logout, failure and a new connection can end a session early. Keep these outcomes separate from successful runs. The main report can be written a frame or more after the end timestamp. A reconnect can invalidate its callback breakdown. The Debug summary flags this as `detailsCurrent = false`.
+Logout, failure and a new connection can end a session early. Keep these outcomes separate from successful runs. The main report can be written a frame or more after the end timestamp. A reconnect can invalidate its callback breakdown. The detailed summary flags this as `detailsCurrent = false`.
 
-## Standard report
+## Overview
 
 The header shows startup and the latest world entry. Each attempt remains in the log, including its role and any failure status. Dedicated servers show server startup only. Reopen the log if your viewer does not refresh the header.
 
-Times use seconds. Standard builds show two decimals. A positive total below 0.01 seconds appears as <0.01 s. Stages are consecutive intervals between milestones. The five longest intervals of at least 0.01 seconds appear separately. Other covers the rest. Percentages use the unrounded session total and may not add to 100 after rounding. A positive share that would round to zero appears as <1%.
+Times use seconds. Stages are consecutive intervals between milestones. The five longest intervals of at least 0.01 seconds appear separately. Other covers the rest. Percentages use the unrounded session total and may not add to 100 after rounding. A positive share that would round to zero appears as <1%.
 
 The mod rankings show up to ten entries per group, each at least 0.01 seconds. Initialization covers construction, Awake and OnEnable. Start measures eligible declared methods. Mod callbacks cover measured synchronous Harmony callbacks on ObjectDB.Awake and ZNetScene.Awake. A missing entry can fall below the cutoff or outside these paths. Removing a mod will not necessarily save the displayed time.
 
-## Debug details
+## Detailed measurements
 
-Builds compiled with the DEBUG symbol add full tables, selected reference probes and a bounded observation period. They show six decimal places in seconds. Display precision does not guarantee clock accuracy. The same profiling switch controls both builds.
+Both build configurations on `codex/detailed-profiling` add full tables, selected reference probes and a bounded observation period. They show six decimal places in seconds. Display precision does not guarantee clock accuracy. The same profiling switch controls both builds.
 
 Elapsed time includes waiting, JIT compilation, garbage collection and instrumentation. Do not sum nested rows or subtract setup costs to predict an uninstrumented run.
 
@@ -50,7 +50,7 @@ DropNSpawn's `ShouldSkipAutoUpdate` result measures the reference reuse decision
 
 ## Comparing runs
 
-Each process writes one UTF-8 .log file. The reader accepts format 2 and earlier format 1 text reports. It groups records by file and session heading. Debug observations and work can arrive before or after the main report. Detailed tables are tab-separated. Backslash, tab, carriage return and newline are escaped inside their cells.
+Each process writes one UTF-8 .log file. The reader accepts format 2 and earlier format 1 text reports. It groups records by file and session heading. Observations and work can arrive before or after the main report. Detailed tables are tab-separated. Backslash, tab, carriage return and newline are escaped inside their cells.
 
 Default output includes TotalSeconds and compatible millisecond columns. For an upper bound, TotalBelowSeconds, BelowSeconds or ShareBelowPercent holds the bound and the exact value is empty. Use -Section stages or -Section rankings for the displayed lists. Raw detail sections keep the source units (seconds in format 2, milliseconds in format 1).
 
@@ -67,7 +67,7 @@ Keep the world, role, entry, mod versions, logging and accelerator settings matc
 
 ## Optional work reporting
 
-The public API accepts samples in Debug builds. Standard builds return a zero token and decline samples. API durations remain in milliseconds. Other mods can provide their own cache or generation measurements without a required dependency. Look up the already loaded patcher assembly once and cache delegates to the public static members of `LoadTimeProfiler.WorkTiming`. Skip reporting if either signature is unavailable. Do not load another copy of the patcher.
+The optional work reporting API belongs to this branch. Check for it before registering an integration. API durations remain in milliseconds. Other mods can provide their own cache or generation measurements without a required dependency. Look up the already loaded patcher assembly once and cache delegates to the public static members of `LoadTimeProfiler.WorkTiming`. Skip reporting if either signature is unavailable. Do not load another copy of the patcher.
 
 ```csharp
 // readSession is Func<long> bound to the CurrentSession getter.

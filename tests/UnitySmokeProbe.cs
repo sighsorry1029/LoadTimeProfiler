@@ -164,13 +164,12 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 yield return new WaitForSecondsRealtime(0.25f);
             } while (Time.realtimeSinceStartup < deadline);
             Record("normal client lifecycle completes Start To Lobby report", startupReport != null);
-            bool debug = product.GetType("LoadTimeProfiler.ReferenceProbes") != null;
             Record("one seconds report with the expected build detail and no sidecar",
                 ReportFiles("*.log").Length == 1 && ReportFiles("*.jsonl").Length == 0 &&
                 startupReport != null && startupReport.Contains("Report format: 2") &&
-                startupReport.Contains(debug ? "Build: Debug" : "Build: Standard") &&
-                startupReport.Contains("[Stages]") && startupReport.Contains("[plugin]") == debug &&
-                startupReport.Contains("[pluginVersion]") == debug && startupReport.Contains("[work]") == debug);
+                startupReport.Contains("Build: Detailed") &&
+                startupReport.Contains("[Stages]") && startupReport.Contains("[plugin]") &&
+                startupReport.Contains("[pluginVersion]") && startupReport.Contains("[work]"));
             CheckOriginalGameCsvAndTimeout();
         }
         else Record("disabled profiling creates no text or JSON report", NoReports());

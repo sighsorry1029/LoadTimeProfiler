@@ -499,7 +499,7 @@ internal sealed class ModConfiguration : IDisposable
             writer.WriteLine();
             writer.WriteLine("[General]");
             writer.WriteLine("# Show loading times in seconds, the longest stages and the slowest measured mods.");
-            writer.WriteLine("# Debug builds also record detailed timings and observe 10 seconds after loading.");
+            writer.WriteLine("# Both builds on the detailed profiling branch record detailed timings and observe 10 seconds after loading.");
             writer.WriteLine("# Disabling timing leaves the other settings in effect.");
             writer.WriteLine("ProfilingEnabled = true");
             writer.WriteLine("LocalizationCacheEnabled = true");

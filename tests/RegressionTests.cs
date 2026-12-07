@@ -20,7 +20,6 @@ internal static class RegressionTests
     private static Assembly product;
     private static string scratch;
     private static int failures, cases;
-    private static bool DebugReport => product.GetType("LoadTimeProfiler.ReferenceProbes") != null;
 
     private static int Main(string[] args)
     {
@@ -49,15 +48,8 @@ internal static class RegressionTests
         Run("direct entry, duplicate entry, failure and retry", EntryBoundaries);
         Run("second units and display precision", TimingUnits);
         Run("bounded rankings and latest totals preserve earlier reports", HeaderAndRanking);
-        if (DebugReport)
-        {
-            Run("tabular reports and stale work", WorkReports);
-            Run("temporary PatchAll timing preserves other owners", PatchAllTiming);
-        }
-        else
-        {
-            Run("standard build has no work collector or observation coroutine", InactiveWorkApi);
-        }
+        Run("tabular reports and stale work", WorkReports);
+        Run("temporary PatchAll timing preserves other owners", PatchAllTiming);
         Run("single log retention leaves old sidecars untouched", Retention);
         Run("LocalizeKey exact supported identities", SupportedIdentities);
         Run("LocalizeKey replay, language isolation and invalidation", LocalizeKeyReplay);
@@ -181,8 +173,8 @@ internal static class RegressionTests
     private static void TimingUnits()
     {
         string Format(double ms) => (string)Call("ProfileRows", "Time", ms);
-        Check(Format(0.875d) == (DebugReport ? "0.000875 s" : "<0.01 s"), "unexpected sub-centisecond display");
-        Check(Format(64567.89d) == (DebugReport ? "64.567890 s" : "64.57 s"), "duration switched units");
+        Check(Format(0.875d) == "0.000875 s", "unexpected sub-centisecond display");
+        Check(Format(64567.89d) == "64.567890 s", "duration switched units");
     }
 
     private static void HeaderAndRanking()
@@ -217,19 +209,6 @@ internal static class RegressionTests
             "ranking count, order or threshold changed");
         Check(lines.Contains("Unicode fixture \uD55C\uAE00") && lines.Last() == "append fixture",
             "in-place total update damaged the previous report or following append");
-    }
-
-    private static void InactiveWorkApi()
-    {
-        Check(product.GetType("LoadTimeProfiler.Observation") == null, "standard build includes observation");
-        Feature("ProfilingEnabled", true);
-        Call("TimelineProfiler", "BeginConnection", "standard work fixture", true);
-        try
-        {
-            Check(ActiveConnection() != 0 && Token() == 0, "standard build started a work session");
-            Check(!(bool)Call("WorkTiming", "Record", 42L, "fixture", "task", 1d, "hit"), "standard build accepted work");
-        }
-        finally { Call("TimelineProfiler", "CancelConnection", "done"); }
     }
 
     private static void EntryBoundaries()

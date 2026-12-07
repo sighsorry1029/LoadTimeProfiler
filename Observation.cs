@@ -10,12 +10,8 @@ namespace LoadTimeProfiler;
 /// <summary>Optional reports from mods. Cache the delegates and capture CurrentSession before starting work.</summary>
 public static class WorkTiming
 {
-    /// <summary>Only active Debug measurements return a token. It expires on completion or reconnect.</summary>
-#if DEBUG
+    /// <summary>Only active detailed measurements return a token. It expires on completion or reconnect.</summary>
     public static long CurrentSession => Observation.CurrentSession;
-#else
-    public static long CurrentSession => 0;
-#endif
 
     /// <summary>
     /// Report one completed operation or active slice in milliseconds. Use stable, non-sensitive
@@ -24,15 +20,10 @@ public static class WorkTiming
     /// </summary>
     public static bool Record(long session, string plugin, string operation, double elapsedMilliseconds, string outcome)
     {
-#if DEBUG
         return session != 0 && Observation.Record(session, plugin, operation, elapsedMilliseconds, outcome);
-#else
-        return false;
-#endif
     }
 }
 
-#if DEBUG
 // Keep observation outside the original totals. No frame hooks survive the bounded coroutine.
 internal static class Observation
 {
@@ -272,4 +263,3 @@ internal static class Observation
         }
     }
 }
-#endif
