@@ -40,14 +40,14 @@ internal static class RegressionTests
         Run("explicit save remains immediate", ExplicitSave);
         Run("stale save completion preserves newer writes", StaleSaveCompletion);
         Run("skipped original preserves pending writes", SkippedSaveCompletion);
-        Run("plugin Start instrumentation is installed once", StartInstrumentation);
+        Run("plugin initialization counts postfix and finalizer only once", InitializationOnce);
         Run("unrelated lifecycle exit preserves deep scope", UnrelatedLifecycle);
         Run("nested deep scope preserves outer callback", NestedDeepScope);
         Run("recursive deep scope preserves outer callback", () => AssertNestedScope(DeepTarget));
         Run("mismatched tracked exit still clears corrupt scope", MismatchedDeepScope);
         Run("direct entry, duplicate entry, failure and retry", EntryBoundaries);
         Run("second units and display precision", TimingUnits);
-        Run("bounded rankings and latest totals preserve earlier reports", HeaderAndRanking);
+        Run("headerless attempts append with bounded rankings", AppendAndRanking);
         Run("standard report has no developer probes", StandardOnly);
         Run("single log retention leaves old sidecars untouched", Retention);
         Run("LocalizeKey exact supported identities", SupportedIdentities);
@@ -174,7 +174,7 @@ internal static class RegressionTests
         Check(Format(64567.89d) == "64.57 s", "duration switched units");
     }
 
-    private static void HeaderAndRanking()
+    private static void AppendAndRanking()
     {
         Feature("IsDedicatedServer", false);
         Call("ProfilerLog", "Initialize");
@@ -183,29 +183,28 @@ internal static class RegressionTests
         {
             object startup = Enum.Parse(T("ProfileSession"), "Startup");
             object connection = Enum.Parse(T("ProfileSession"), "Connection");
-            Call("ProfilerLog", "UpdateTotal", startup, 1, "42.23 s");
-            Call("ProfilerLog", "UpdateTotal", connection, 1, "1500.00 s");
+            object first = Create(T("ProfileRows"), startup, 1);
+            Invoke(first, "Line", "Start to Lobby    42.23 s    client");
+            Invoke(first, "Write");
             object rows = Create(T("ProfileRows"), connection, 1);
             var samples = Enumerable.Range(1, 12).Select(i => ("plugin-" + i.ToString("D2"), 100d * i)).ToArray();
             Invoke(rows, "Ranking", "Ranking fixture", samples);
-            Invoke(rows, "Ranking", "Boundary fixture", new[] { ("included", 10d), ("tiny", 9.999d) });
+            Invoke(rows, "Ranking", "Boundary fixture", new[] { ("included", 100d), ("tiny", 99.999d) });
+            Invoke(rows, "Ranking", "Empty", new[] { ("tiny", 50d) });
             Invoke(rows, "Line", "Unicode fixture \uD55C\uAE00");
             Invoke(rows, "Write");
-            Call("ProfilerLog", "UpdateTotal", connection, 3, "1.00 s");
-            Call("ProfilerLog", "UpdateTotal", connection, 2, "stale");
             Call("ProfilerLog", "WriteLine", "append fixture");
         }
         finally { Call("ProfilerLog", "DisposeWriter"); }
         string[] lines = File.ReadAllLines(log);
-        Check(lines.Single(l => l.StartsWith("Start to Lobby")).TrimEnd().EndsWith("42.23 s") &&
-            lines.Single(l => l.StartsWith("Lobby to World (latest)")).TrimEnd().EndsWith("1.00 s"),
-            "latest totals missing, stale or overwritten");
+        Check(lines.Take(4).SequenceEqual(new[] { "[Startup #1]", "Start to Lobby    42.23 s    client", "", "[Connection #1]" })
+            && !lines.Contains("[Empty]"), "unexpected header, session spacing or empty ranking");
         string[] ranking = lines.Where(l => l.Contains("plugin-")).ToArray();
         Check(ranking.Length == 10 && ranking[0].EndsWith("plugin-12") && ranking[9].EndsWith("plugin-03") &&
             lines.Any(l => l.EndsWith("included")) && !lines.Any(l => l.EndsWith("tiny")),
             "ranking count, order or threshold changed");
         Check(lines.Contains("Unicode fixture \uD55C\uAE00") && lines.Last() == "append fixture",
-            "in-place total update damaged the previous report or following append");
+            "append damaged the previous report or following text");
     }
 
     private static void StandardOnly()
@@ -254,16 +253,18 @@ internal static class RegressionTests
             File.Exists(Path.Combine(dir, "3.log")) && File.Exists(previous), "incorrect retention");
     }
 
-    private static void StartInstrumentation()
+    private static void InitializationOnce()
     {
-        object identity = Create(T("ChainloaderProfiler+PluginIdentity"), "fixture", "Fixture");
-        Call("ChainloaderProfiler", "InstrumentStart", typeof(StartFixture), identity);
-        Call("ChainloaderProfiler", "InstrumentStart", typeof(StartFixture), identity);
         Call("ChainloaderProfiler", "ResetSession");
-        Call("ChainloaderProfiler", "InstrumentStart", typeof(StartFixture), identity);
-        Patches patches = Harmony.GetPatchInfo(typeof(StartFixture).GetMethod("Start"));
-        Check(patches != null && patches.Prefixes.Count == 1 && patches.Finalizers.Count == 1,
-            "Duplicate discovery/session reset changed patch count.");
+        object state = Create(T("ChainloaderProfiler+PluginInitializationState"), "fixture", "Fixture",
+            System.Diagnostics.Stopwatch.GetTimestamp() - System.Diagnostics.Stopwatch.Frequency);
+        Call("ChainloaderProfiler", "CompletePlugin", state);
+        IDictionary timings = (IDictionary)Field("ChainloaderProfiler", "Initializations");
+        object first = timings["fixture"];
+        Call("ChainloaderProfiler", "CompletePlugin", state);
+        Check(first != null && first.Equals(timings["fixture"]), "duplicate completion changed initialization time");
+        Call("ChainloaderProfiler", "ResetSession");
+        Check(timings.Count == 0, "initializations survived reset");
     }
 
     private static MethodInfo DeepTarget => typeof(ObjectDB).GetMethod("Awake", Any);
@@ -427,7 +428,6 @@ internal static class RegressionTests
         Capture(adapter, instance, "English");
     }
 
-    public sealed class StartFixture { [MethodImpl(MethodImplOptions.NoInlining)] public void Start() { } }
     public sealed class KeyFixture
     {
         public static List<KeyFixture> Keys = new List<KeyFixture>();

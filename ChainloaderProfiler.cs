@@ -2,10 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Reflection;
 using BepInEx;
 using BepInEx.Bootstrap;
-using HarmonyLib;
 using UnityEngine;
 
 namespace LoadTimeProfiler;
@@ -13,10 +11,7 @@ namespace LoadTimeProfiler;
 internal static class ChainloaderProfiler
 {
     private static readonly object Lock = new();
-    private static readonly Harmony PluginStartHarmony = new(LoadTimeProfilerPatcher.ModGUID + ".plugin-start");
     private static readonly Dictionary<string, (string Name, double Ms)> Initializations = new(StringComparer.Ordinal);
-    private static readonly Dictionary<string, (string Name, double Ms)> Starts = new(StringComparer.Ordinal);
-    private static readonly Dictionary<MethodBase, PluginIdentity> StartMethods = new();
     private static bool _chainloaderActive;
 
     internal static void ResetSession()
@@ -24,7 +19,6 @@ internal static class ChainloaderProfiler
         lock (Lock)
         {
             Initializations.Clear();
-            Starts.Clear();
             _chainloaderActive = false;
         }
     }
@@ -69,7 +63,14 @@ internal static class ChainloaderProfiler
             }
         }
 
-        return new PluginInitializationState(componentType, ResolveIdentity(componentType), Stopwatch.GetTimestamp());
+        BepInPlugin? metadata = componentType
+            .GetCustomAttributes(typeof(BepInPlugin), inherit: false)
+            .OfType<BepInPlugin>()
+            .FirstOrDefault();
+        return new PluginInitializationState(
+            metadata?.GUID ?? componentType.FullName ?? componentType.Name,
+            metadata?.Name ?? componentType.Name,
+            Stopwatch.GetTimestamp());
     }
 
     internal static void CompletePlugin(PluginInitializationState? state)
@@ -80,155 +81,38 @@ internal static class ChainloaderProfiler
         }
 
         state.Completed = true;
-        double elapsed = TicksToMilliseconds(Stopwatch.GetTimestamp() - state.StartTimestamp);
+        double elapsed = (Stopwatch.GetTimestamp() - state.StartTimestamp) * 1000d / Stopwatch.Frequency;
         lock (Lock)
         {
-            Add(Initializations, state.Identity, elapsed);
+            Initializations.TryGetValue(state.Key, out var previous);
+            Initializations[state.Key] = (previous.Name ?? state.DisplayName, previous.Ms + elapsed);
         }
-
-        InstrumentStart(state.ComponentType, state.Identity);
     }
 
     internal static void AppendStartupReport(ProfileRows rows)
     {
-        (string Name, double Ms)[] initializations, starts;
+        (string Name, double Ms)[] initializations;
         lock (Lock)
         {
             initializations = Initializations.Values.ToArray();
-            starts = Starts.Values.ToArray();
         }
 
         rows.Ranking("Plugin initialization", initializations);
-        rows.Ranking("Plugin Start", starts);
-    }
-
-    private static void InstrumentStart(Type componentType, PluginIdentity identity)
-    {
-        MethodInfo? start = componentType.GetMethod(
-            "Start",
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly,
-            binder: null,
-            types: Type.EmptyTypes,
-            modifiers: null);
-        if (start == null || start.IsAbstract || start.ContainsGenericParameters)
-        {
-            return;
-        }
-
-        lock (Lock)
-        {
-            if (StartMethods.ContainsKey(start))
-            {
-                return;
-            }
-
-            StartMethods[start] = identity;
-        }
-
-        try
-        {
-            HarmonyMethod prefix = new(typeof(ChainloaderProfiler), nameof(ProfiledStartPrefix))
-            {
-                priority = int.MaxValue
-            };
-            HarmonyMethod finalizer = new(typeof(ChainloaderProfiler), nameof(ProfiledStartFinalizer))
-            {
-                priority = int.MinValue
-            };
-            PluginStartHarmony.Patch(start, prefix: prefix, finalizer: finalizer);
-        }
-        catch (Exception ex)
-        {
-            lock (Lock)
-            {
-                StartMethods.Remove(start);
-            }
-
-            ProfilerLog.WriteLine($"Instrumentation warning: could not profile plugin Start '{componentType.FullName}': {ex.Message}");
-        }
-    }
-
-    private static void ProfiledStartPrefix(out long __state)
-    {
-        __state = 0L;
-        if (!LoadTimeProfilerPatcher.ProfilingEnabled || !TimelineProfiler.IsActive(ProfileSession.Startup))
-        {
-            return;
-        }
-
-        __state = Stopwatch.GetTimestamp();
-    }
-
-    private static Exception? ProfiledStartFinalizer(MethodBase __originalMethod, long __state, Exception? __exception)
-    {
-        if (__state <= 0L)
-        {
-            return __exception;
-        }
-
-        long ended = Stopwatch.GetTimestamp();
-        double elapsed = TicksToMilliseconds(ended - __state);
-        lock (Lock)
-        {
-            if (StartMethods.TryGetValue(__originalMethod, out PluginIdentity identity))
-            {
-                Add(Starts, identity, elapsed);
-            }
-        }
-
-        return __exception;
-    }
-
-    private static PluginIdentity ResolveIdentity(Type componentType)
-    {
-        BepInPlugin? metadata = componentType
-            .GetCustomAttributes(typeof(BepInPlugin), inherit: false)
-            .OfType<BepInPlugin>()
-            .FirstOrDefault();
-        string guid = metadata?.GUID ?? componentType.FullName ?? componentType.Name;
-        string name = metadata?.Name ?? componentType.Name;
-        return new PluginIdentity(guid, name);
-    }
-
-    private static void Add(
-        Dictionary<string, (string Name, double Ms)> timings,
-        PluginIdentity identity,
-        double elapsedMilliseconds)
-    {
-        timings.TryGetValue(identity.Key, out var previous);
-        timings[identity.Key] = (previous.Name ?? identity.DisplayName, previous.Ms + elapsedMilliseconds);
-    }
-
-    private static double TicksToMilliseconds(long ticks)
-    {
-        return ticks * 1000d / Stopwatch.Frequency;
     }
 
     internal sealed class PluginInitializationState
     {
-        internal PluginInitializationState(Type componentType, PluginIdentity identity, long startTimestamp)
-        {
-            ComponentType = componentType;
-            Identity = identity;
-            StartTimestamp = startTimestamp;
-        }
-
-        internal Type ComponentType { get; }
-        internal PluginIdentity Identity { get; }
-        internal long StartTimestamp { get; }
-        internal bool Completed { get; set; }
-    }
-
-    internal readonly struct PluginIdentity
-    {
-        internal PluginIdentity(string key, string displayName)
+        internal PluginInitializationState(string key, string displayName, long startTimestamp)
         {
             Key = key;
             DisplayName = displayName;
+            StartTimestamp = startTimestamp;
         }
 
         internal string Key { get; }
         internal string DisplayName { get; }
+        internal long StartTimestamp { get; }
+        internal bool Completed { get; set; }
     }
 }
 

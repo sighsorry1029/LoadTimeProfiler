@@ -319,7 +319,6 @@ internal static class TimelineProfiler
         }
 
         rows.Write();
-        ProfilerLog.UpdateTotal(snapshot.Session, snapshot.Generation, time + status);
         LoadTimeProfilerPatcher.LogInfo($"{snapshot.Name} profile {snapshot.Result}: {time}. See {ProfilerLog.FilePath}.");
     }
 

@@ -33,6 +33,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
     private bool startupFeaturesEnabled;
     private bool configAutoReloadEnabled;
     private bool shutUpConflictFixture;
+    private bool logFilteringEnabled;
+    private bool PassThrough { get { return !logFilteringEnabled || shutUpConflictFixture; } }
     private string reportPath;
     private string startupReport;
     private string managerAssemblyPath;
@@ -115,6 +117,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         results.Add("UNITY_VERSION=" + Application.unityVersion);
         startupFeaturesEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_STARTUP") != "disabled";
         configAutoReloadEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_AUTO_RELOAD") == "enabled";
+        logFilteringEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_LOG_FILTER") == "enabled";
+        results.Add("LOG_FILTERING=" + logFilteringEnabled);
         shutUpConflictFixture = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_SHUTUP_FIXTURE") == "enabled";
         results.Add("STARTUP_FEATURES=" + (startupFeaturesEnabled ? "enabled" : "disabled"));
         results.Add("CONFIG_AUTO_RELOAD=" + (configAutoReloadEnabled ? "enabled" : "disabled"));
@@ -136,13 +140,12 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         Record("same-name fixture plugins have different GUIDs and different default logger objects",
             fixtureA.Metadata.Name == fixtureB.Metadata.Name && fixtureA.Metadata.GUID != fixtureB.Metadata.GUID &&
             !ReferenceEquals(pluginA, pluginB) && pluginA.SourceName == pluginB.SourceName);
-        Record("plugin A constructor and Awake logs obey " + (shutUpConflictFixture ? "conflict pass-through" : "GUID Errors, Warnings policy"),
-            SmokeEarlyLogs.Matches("A_ctor", shutUpConflictFixture, true) && SmokeEarlyLogs.Matches("A_awake", shutUpConflictFixture, true));
+        Record("plugin A constructor and Awake logs obey " + (PassThrough ? "pass-through" : "GUID Errors, Warnings policy"),
+            SmokeEarlyLogs.Matches("A_ctor", PassThrough, true) && SmokeEarlyLogs.Matches("A_awake", PassThrough, true));
         Record("same-name plugin B constructor and Awake logs independently obey all four GUID groups",
             SmokeEarlyLogs.Matches("B_ctor", true, true) && SmokeEarlyLogs.Matches("B_awake", true, true));
-        Record("unconfigured GUID constructor and Awake obey " + (shutUpConflictFixture ? "conflict pass-through" : "Errors, Warnings default"),
-            SmokeEarlyLogs.Matches("default_ctor", shutUpConflictFixture, true) && SmokeEarlyLogs.Matches("default_awake", shutUpConflictFixture, true) &&
-            ReadConfigValue(File.ReadAllText(configPath), "Logging.Mods", Info.Metadata.GUID) == null);
+        Record("initially unconfigured GUID constructor and Awake obey " + (PassThrough ? "pass-through" : "Errors, Warnings default"),
+            SmokeEarlyLogs.Matches("default_ctor", PassThrough, true) && SmokeEarlyLogs.Matches("default_awake", PassThrough, true));
 
         // These names deliberately collide with registered plugin/default
         // diagnostic names. Only the exact logger object may confer ownership.
@@ -164,10 +167,10 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 yield return new WaitForSecondsRealtime(0.25f);
             } while (Time.realtimeSinceStartup < deadline);
             Record("normal client lifecycle completes Start To Lobby report", startupReport != null);
-            Record("one seconds report with the expected build detail and no sidecar",
+            Record("one compact seconds report with no header or sidecar",
                 ReportFiles("*.log").Length == 1 && ReportFiles("*.jsonl").Length == 0 &&
-                startupReport != null && startupReport.Contains("Report format: 2") &&
-                startupReport.Contains("Build: Standard") &&
+                startupReport != null && !startupReport.Contains("Report format:") &&
+                !startupReport.Contains("Build:") && !startupReport.Contains("[Plugin Start]") &&
                 startupReport.Contains("[Stages]") && startupReport.Contains("[plugin]") == false &&
                 startupReport.Contains("[pluginVersion]") == false && startupReport.Contains("[work]") == false);
             CheckOriginalGameCsvAndTimeout();
@@ -180,9 +183,9 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
 
         // Exercise every checkbox combination through the production timer,
         // with a different complementary policy for the same-name other mod.
-        // The conflict path needs only the policy extremes: neither may
+        // Pass-through needs only the policy extremes: neither may
         // suppress a log when the no-op ShutUp identity fixture is loaded.
-        for (int groups = 0; groups < 16; groups += shutUpConflictFixture ? 15 : 1)
+        for (int groups = 0; groups < 16; groups += PassThrough ? 15 : 1)
         {
             ReplaceConfig(GroupsText(groups), GroupsText(15 - groups));
             yield return WaitForGroups(groups, 15 - groups);
@@ -195,9 +198,9 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 try
                 {
                     SmokePluginA late = lateObject.AddComponent<SmokePluginA>();
-                    Record("late-created instance constructor and Awake obey " + (shutUpConflictFixture ? "conflict pass-through" : "GUID None policy"),
-                        SmokeEarlyLogs.Matches("A_ctor", shutUpConflictFixture, shutUpConflictFixture) &&
-                        SmokeEarlyLogs.Matches("A_awake", shutUpConflictFixture, shutUpConflictFixture));
+                    Record("late-created instance constructor and Awake obey " + (PassThrough ? "pass-through" : "GUID None policy"),
+                        SmokeEarlyLogs.Matches("A_ctor", PassThrough, PassThrough) &&
+                        SmokeEarlyLogs.Matches("A_awake", PassThrough, PassThrough));
                     CheckManual("late_instance", late.TestLogger, 0);
                     BepLogger.Sources.Remove(late.TestLogger);
                     late.TestLogger.Dispose();
@@ -262,7 +265,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         Type filtering = product.GetType("LoadTimeProfiler.LogFiltering", true);
         object conflict = filtering.GetProperty("ConflictName", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null, null);
         Record("logging conflict detector identifies the requested loaded assembly without treating cfg edits as enablement",
-            Equals(conflict, shutUpConflictFixture ? "ShutUp" : null));
+            !logFilteringEnabled || Equals(conflict, shutUpConflictFixture ? "ShutUp" : null));
+        CheckLoggingPatches("startup");
 
         int entries = 0;
         foreach (Type type in product.GetTypes())
@@ -286,11 +290,25 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         }
         Record("GUID cfg uses exactly General and Logging.Mods with the current startup keys",
             sections.SetEquals(new[] { "General", "Logging.Mods" }) &&
+            ReadConfigValue(text, "General", "LogFilteringEnabled") == (logFilteringEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "ProfilingEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "LocalizationCacheEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "ConfigWriteCoalescingEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "ConfigAutoReloadEnabled") == (configAutoReloadEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "TimeoutProtectionSeconds") == (startupFeaturesEnabled ? "120" : "0"));
+        // The runner supplies two same-name plugins and an unloaded override.
+        // The probe itself has no saved row when its constructor and Awake run.
+        if (PassThrough)
+            Record("inactive filtering skips automatic plugin entries",
+                ReadConfigValue(text, "Logging.Mods", Info.Metadata.GUID) == null && !text.Contains("# Mod: "));
+        else
+            Record("startup adds the probe's name and default groups without a UI edit",
+                text.Replace("\r\n", "\n").Contains("# Mod: " + Info.Metadata.Name + "\n" + Info.Metadata.GUID + " = ") &&
+                ReadConfigValue(text, "Logging.Mods", Info.Metadata.GUID) == GroupsText(3));
+        Record("startup preserves distinct saved groups and the unloaded GUID",
+            ReadConfigValue(text, "Logging.Mods", SmokePluginA.Guid) == GroupsText(3) &&
+            ReadConfigValue(text, "Logging.Mods", SmokePluginB.Guid) == GroupsText(15) &&
+            ReadConfigValue(text, "Logging.Mods", SmokeEarlyLogs.UnloadedGuid) == "None");
         results.Add("PRODUCT=" + product.FullName);
         results.Add("CONFIG=" + configPath);
     }
@@ -323,16 +341,16 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         object statusEntry;
         bool hasStatus = settings.TryGetValue("Logging - Mods.Status", out statusEntry);
         Record("manager: conflict status identifies ShutUp and is read-only, or is absent without a conflict",
-            shutUpConflictFixture ? hasStatus && (Type)EntryProperty(statusEntry, "SettingType") == typeof(string) &&
+            logFilteringEnabled && shutUpConflictFixture ? hasStatus && (Type)EntryProperty(statusEntry, "SettingType") == typeof(string) &&
                 Equals(EntryGet(statusEntry), "Disabled: ShutUp is loaded.") &&
                 Equals(EntryProperty(statusEntry, "ReadOnly"), true) &&
                 ((string)EntryProperty(statusEntry, "Description")).Contains("Remove the overlapping patcher and restart") : !hasStatus);
         string[] names = { "General.ProfilingEnabled", "General.LocalizationCacheEnabled", "General.ConfigWriteCoalescingEnabled",
-            "General.ConfigAutoReloadEnabled", "General.TimeoutProtectionSeconds" };
-        Type[] types = { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(float) };
-        object[] defaults = { true, true, true, false, 120f };
-        int expectedSettingCount = names.Length + loadedPlugins + (shutUpConflictFixture ? 1 : 0);
-        Record("manager: actual collection has the expected startup entries, one row per loaded plugin and only the requested conflict status",
+            "General.ConfigAutoReloadEnabled", "General.LogFilteringEnabled", "General.TimeoutProtectionSeconds" };
+        Type[] types = { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(float) };
+        object[] defaults = { true, true, true, false, true, 120f };
+        int expectedSettingCount = names.Length + (logFilteringEnabled ? loadedPlugins + (shutUpConflictFixture ? 1 : 0) : 0);
+        Record("manager: collection has the expected startup and logging entries",
             settings.Count == expectedSettingCount);
         bool schema = true;
         for (int i = 0; i < names.Length; i++)
@@ -353,9 +371,24 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             categories.Add(category);
             if (category == "General") generalEntries++;
         }
-        Record("manager: exactly General and Logging - Mods categories, with General entries preserving types/defaults/restart comments",
-            schema && generalEntries == names.Length && categories.SetEquals(new[] { "General", "Logging - Mods" }));
+        Record("manager: only active categories, with General entries preserving types/defaults/restart comments",
+            schema && generalEntries == names.Length &&
+            categories.SetEquals(logFilteringEnabled ? new[] { "General", "Logging - Mods" } : new[] { "General" }));
         if (!schema) yield break;
+        if (!logFilteringEnabled)
+        {
+            object toggle = settings["General.LogFilteringEnabled"];
+            Record("manager: filter switch is off", Equals(EntryGet(toggle), false));
+            EntrySet(toggle, true);
+            string savedSwitch = File.ReadAllText(configPath);
+            Record("manager: enabling filtering saves for restart without generating mod rows",
+                Equals(EntryGet(toggle), true) && ReadConfigValue(savedSwitch, "General", "LogFilteringEnabled") == "true" &&
+                ReadConfigValue(savedSwitch, "Logging.Mods", Info.Metadata.GUID) == null &&
+                ProductSettings(CollectManagerSettings(manager)).Count == names.Length);
+            CheckLoggingPatches("pending enable");
+            CheckManual("pending_enable_passthrough", pluginB, 0);
+            yield break;
+        }
         object modA = FindModSetting(settings, SmokePluginA.Guid);
         object modB = FindModSetting(settings, SmokePluginB.Guid);
         bool groupSchema = true;
@@ -431,7 +464,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         CheckManual("manager_custom_unmapped", source, null);
         CheckManual("manager_impostor_unmapped", impostor, null);
         CheckManual("manager_diagnostic_unmapped", diagnostic, null);
-        Record("manager: a loaded plugin without a saved GUID entry defaults to Errors, Warnings",
+        // ReplaceConfig removed the generated probe row after startup.
+        Record("manager: deleting a generated GUID row restores defaults without recreating it during reload",
             Convert.ToInt32(EntryGet(FindModSetting(settings, Info.Metadata.GUID))) == 3 &&
             ReadConfigValue(File.ReadAllText(configPath), "Logging.Mods", Info.Metadata.GUID) == null);
         CheckManual("manager_new_mod_default_errors_warnings", Logger, 3);
@@ -909,7 +943,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
 
     private void CheckManual(string stage, ManualLogSource logger, int? groups)
     {
-        if (shutUpConflictFixture) groups = null;
+        if (PassThrough) groups = null;
         LogLevel[] levels = { LogLevel.Fatal, LogLevel.Error, LogLevel.Warning, LogLevel.Message,
             LogLevel.Info, LogLevel.Debug, LogLevel.None, (LogLevel)128,
             LogLevel.Fatal | LogLevel.Info, LogLevel.Warning | LogLevel.Debug, LogLevel.Info | (LogLevel)128 };
@@ -929,7 +963,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         }
         finally { logger.LogEvent -= OnManualLog; }
         Record(stage + ": Manual levels including None/unknown/mixed and formatting obey " +
-            (groups.HasValue ? GroupsText(groups.Value) : shutUpConflictFixture ? "conflict pass-through" : "unmapped pass-through"), passed);
+            (groups.HasValue ? GroupsText(groups.Value) : PassThrough ? "pass-through" : "unmapped pass-through"), passed);
     }
 
     private void CheckOriginalGameCsvAndTimeout()
@@ -1013,6 +1047,13 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         }
     }
 
+    private void CheckLoggingPatches(string stage)
+    {
+        Record(stage + ": manual logger and ownership patches match active filtering",
+            Harmony.HasAnyPatches("sighsorry.LoadTimeProfiler.logging.manual") == !PassThrough &&
+            Harmony.HasAnyPatches("sighsorry.LoadTimeProfiler.logging.ownership") == !PassThrough);
+    }
+
     private void CheckNoUnityLoggingPatches(string stage)
     {
         bool clean = true;
@@ -1064,7 +1105,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
     {
         string nextStartup = startupFeaturesEnabled ? "false" : "true";
         WriteConfigText(
-            "[General]\nProfilingEnabled = " + nextStartup +
+            "[General]\nLogFilteringEnabled = " + (logFilteringEnabled ? "true" : "false") +
+            "\nProfilingEnabled = " + nextStartup +
             "\nLocalizationCacheEnabled = " + nextStartup +
             "\nConfigWriteCoalescingEnabled = " + nextStartup +
             "\nConfigAutoReloadEnabled = " + (configAutoReloadEnabled ? "false" : "true") +

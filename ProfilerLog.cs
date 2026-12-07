@@ -11,11 +11,6 @@ internal static class ProfilerLog
     private const int MaximumRetainedLogs = 20;
     private static readonly object Lock = new();
     private static StreamWriter? _writer;
-    // Two fixed-width ASCII fields keep the latest totals visible without rewriting
-    // earlier reports. Generation checks protect against delayed reconnect reports.
-    private const int SlotWidth = 48;
-    private static long _startupSlot, _connectionSlot;
-    private static int _latestConnection;
 
     internal static string FilePath { get; private set; } = Path.Combine(Paths.ConfigPath, "LoadTimeProfiler", "pending.log");
 
@@ -36,58 +31,11 @@ internal static class ProfilerLog
                 {
                     AutoFlush = true
                 };
-
-                _writer.WriteLine($"{LoadTimeProfilerPatcher.ModName} {LoadTimeProfilerPatcher.ModVersion}");
-                _writer.WriteLine($"Session: {sessionStarted:yyyy-MM-dd HH:mm:ss zzz}");
-                _writer.WriteLine();
-                _latestConnection = 0;
-                _startupSlot = ReserveTotal(_writer, LoadTimeProfilerPatcher.IsDedicatedServer ? "Server Startup" : "Start to Lobby");
-                _connectionSlot = LoadTimeProfilerPatcher.IsDedicatedServer ? -1 : ReserveTotal(_writer, "Lobby to World (latest)");
-                _writer.WriteLine();
-                _writer.WriteLine("Stages include waits. Mod times overlap stages. Do not add them to the total.");
-                _writer.WriteLine("Mod lists show up to 10 entries of 0.01 s or more. Callbacks cover ObjectDB and ZNetScene Awake.");
-                _writer.WriteLine("Report format: 2");
-                _writer.WriteLine("Build: Standard");
-                _writer.WriteLine();
             }
             catch (Exception ex)
             {
                 DisposeWriter();
                 LoadTimeProfilerPatcher.LogError($"Could not create profiler log '{FilePath}': {ex.Message}");
-            }
-        }
-    }
-
-    private static long ReserveTotal(StreamWriter writer, string label)
-    {
-        writer.Write(label.PadRight(26));
-        writer.Flush();
-        long offset = writer.BaseStream.Position;
-        writer.WriteLine("--".PadRight(SlotWidth));
-        return offset;
-    }
-
-    internal static void UpdateTotal(ProfileSession session, int generation, string value)
-    {
-        lock (Lock)
-        {
-            if (_writer == null) return;
-            bool connection = session == ProfileSession.Connection;
-            long offset = connection ? _connectionSlot : _startupSlot;
-            if (offset < 0 || (connection && generation < _latestConnection)) return;
-            if (connection) _latestConnection = generation;
-            try
-            {
-                byte[] field = Encoding.ASCII.GetBytes(value.PadRight(SlotWidth));
-                _writer.BaseStream.Position = offset;
-                _writer.BaseStream.Write(field, 0, SlotWidth);
-                _writer.BaseStream.Seek(0, SeekOrigin.End);
-                _writer.Flush();
-            }
-            catch (Exception ex)
-            {
-                LoadTimeProfilerPatcher.LogWarning($"Could not update loading totals: {ex.Message}");
-                DisposeWriter();
             }
         }
     }

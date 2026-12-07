@@ -6,14 +6,15 @@ using System.Text;
 
 namespace LoadTimeProfiler;
 
-// Each attempt is appended under one log lock. The header tracks the latest completed attempt.
+// Each attempt is appended under one log lock.
 internal sealed class ProfileRows
 {
+    private const double MinimumModMilliseconds = 100;
     private readonly StringBuilder _overview = new();
 
     internal ProfileRows(ProfileSession session, int generation)
     {
-        _overview.AppendLine().Append('[').Append(session).Append(" #").Append(generation).AppendLine("]");
+        _overview.Append('[').Append(session).Append(" #").Append(generation).AppendLine("]");
     }
 
     internal static string Time(double ms)
@@ -33,7 +34,7 @@ internal sealed class ProfileRows
     internal void Ranking(string title, IEnumerable<(string Name, double Ms)> entries)
     {
         bool first = true;
-        foreach (var item in entries.Where(e => e.Ms >= 10).OrderByDescending(e => e.Ms)
+        foreach (var item in entries.Where(e => e.Ms >= MinimumModMilliseconds).OrderByDescending(e => e.Ms)
                      .ThenBy(e => e.Name, StringComparer.Ordinal).Take(10))
         {
             if (first) _overview.AppendLine().Append('[').Append(title).AppendLine("]");

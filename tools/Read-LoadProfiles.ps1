@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Read LoadTimeProfiler text reports (formats 1 and 2). By default, join timing and readiness
+Read compact LoadTimeProfiler text reports and older formats 1 and 2. By default, join timing and readiness
 by file and session. TotalSeconds and the existing millisecond columns hold numeric
 durations. For a displayed upper bound such as <0.01 s, use TotalBelowSeconds instead.
 .PARAMETER Section
@@ -59,8 +59,9 @@ foreach ($file in Get-ChildItem -Path $Path -File) {
     foreach ($text in (Get-Content -LiteralPath $file.FullName -Encoding UTF8)) {
         $line++
         if (!$key -and $text -match '^Build: (Debug|Standard|Detailed)\s*$') { $build = $Matches[1]; continue }
-        if (!$format) {
-            if ($text -match '^Report format: ([12])\s*$') { $format = [int]$Matches[1] }
+        if (!$key -and $text -match '^Report format:') {
+            if ($text -notmatch '^Report format: ([12])\s*$') { $format = 0; break }
+            $format = [int]$Matches[1]
             continue
         }
         if ($text -match '^\[(Startup|Connection) #([0-9]+)\]$') {
@@ -70,7 +71,9 @@ foreach ($file in Get-ChildItem -Path $Path -File) {
             continue
         }
         if (!$key) { continue }
-        if ($format -eq 2 -and !$kind -and $text -match $title) {
+        if ($format -ne 1 -and !$kind -and $text -match $title) {
+            # Headerless standard reports use the same seconds rows as format 2.
+            if (!$format) { $format = 2; $build = 'Standard' }
             $m = $Matches
             $seconds = [double]::Parse($m.time, [Globalization.CultureInfo]::InvariantCulture)
             $sessions[$key]['summary'] = [ordered]@{
@@ -81,6 +84,7 @@ foreach ($file in Get-ChildItem -Path $Path -File) {
             }
             continue
         }
+        if (!$format) { continue }
         if ($text -match '^\[([^\]]+)\]$') {
             $kind = $Matches[1]
             $columns = $null

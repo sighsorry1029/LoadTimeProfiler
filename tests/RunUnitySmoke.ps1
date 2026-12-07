@@ -13,6 +13,7 @@ Examples:
   ./tests/RunUnitySmoke.ps1 -PrepareOnly
   ./tests/RunUnitySmoke.ps1 -AssemblyPath C:/path/to/LoadTimeProfiler.dll
   ./tests/RunUnitySmoke.ps1 -DisableStartupFeatures
+  ./tests/RunUnitySmoke.ps1 -DisableLogFiltering -ConfigManagerAssemblyPath C:/path/to/ConfigManager.dll
   ./tests/RunUnitySmoke.ps1 -ConfigManagerAssemblyPath C:/path/to/ConfigManager.dll
   ./tests/RunUnitySmoke.ps1 -ConfigManagerAssemblyPath C:/path/to/ConfigManager.dll -ShutUpConflictFixture
   ./tests/RunUnitySmoke.ps1 -EnableConfigAutoReload -DisableStartupFeatures
@@ -24,7 +25,8 @@ The second mode disables those features while keeping independent log policies.
 Both modes use two same-name plugin fixtures with different GUIDs. Initial
 fixture A groups are Errors, Warnings and fixture B has all four groups.
 Unconfigured plugin GUIDs default to Errors, Warnings. Unowned loggers and
-Unity output always pass. All 16 group combinations use the real reload timer.
+Unity output always pass. Enabled filtering exercises all 16 group combinations with the reload timer.
+DisableLogFiltering tests pass-through, no owner patches, and General-only UI.
 The optional Manager checks exercise real collected settings and callbacks;
 headless execution does not validate the visible OnGUI rendering or controls.
 They also edit isolated cfg documents containing unrelated unknown sections,
@@ -49,6 +51,7 @@ param(
     [switch]$DisableStartupFeatures,
     [switch]$EnableConfigAutoReload,
     [switch]$DedicatedRuntime,
+    [switch]$DisableLogFiltering,
     [switch]$ShutUpConflictFixture
 )
 
@@ -223,8 +226,11 @@ LoadDumpedAssemblies = false
 $startupEnabled = if ($DisableStartupFeatures) { 'false' } else { 'true' }
 $connectionTimeout = if ($DisableStartupFeatures) { '0' } else { '120' }
 $autoReloadEnabled = if ($EnableConfigAutoReload) { 'true' } else { 'false' }
+# Exercise migration of existing files missing the switch on all enabled runs.
+$filterLine = if ($DisableLogFiltering) { 'LogFilteringEnabled = false' } else { '' }
 $productConfig = @"
 [General]
+$filterLine
 ProfilingEnabled = $startupEnabled
 LocalizationCacheEnabled = $startupEnabled
 ConfigWriteCoalescingEnabled = $startupEnabled
@@ -255,6 +261,7 @@ $plan = [ordered]@{
     ConfigManagerSha256 = $(if ($managerCopyPath) { (Get-FileHash -LiteralPath $managerCopyPath -Algorithm SHA256).Hash } else { $null })
     StartupFeaturesEnabled = !$DisableStartupFeatures
     ConfigAutoReloadEnabled = [bool]$EnableConfigAutoReload
+    LogFilteringEnabled = !$DisableLogFiltering
     ShutUpConflictFixture = [bool]$ShutUpConflictFixture
     ConflictScope = $(if ($ShutUpConflictFixture) { 'No-op assembly identity fixture, not the original ShutUp mod' } else { 'No conflict fixture' })
     TimeoutSeconds = $TimeoutSeconds
@@ -281,6 +288,7 @@ foreach ($key in @($start.EnvironmentVariables.Keys)) {
 }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_ROOT'] = $bepRoot
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_STARTUP'] = if ($DisableStartupFeatures) { 'disabled' } else { 'enabled' }
+$start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_LOG_FILTER'] = if ($DisableLogFiltering) { 'disabled' } else { 'enabled' }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_AUTO_RELOAD'] = if ($EnableConfigAutoReload) { 'enabled' } else { 'disabled' }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_DEDICATED'] = if ($DedicatedRuntime) { 'enabled' } else { 'disabled' }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_SHUTUP_FIXTURE'] = if ($ShutUpConflictFixture) { 'enabled' } else { 'disabled' }

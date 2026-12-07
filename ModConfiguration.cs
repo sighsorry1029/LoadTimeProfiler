@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using BepInEx.Logging;
@@ -86,12 +87,14 @@ internal sealed class ModSettings
         float timeoutProtectionSeconds,
         LogPolicy logging,
         long revision = 0,
-        bool configAutoReloadEnabled = false)
+        bool configAutoReloadEnabled = false,
+        bool logFilteringEnabled = true)
     {
         ProfilingEnabled = profilingEnabled;
         LocalizationCacheEnabled = localizationCacheEnabled;
         ConfigWriteCoalescingEnabled = configWriteCoalescingEnabled;
         ConfigAutoReloadEnabled = configAutoReloadEnabled;
+        LogFilteringEnabled = logFilteringEnabled;
         TimeoutProtectionSeconds = timeoutProtectionSeconds;
         Logging = logging;
         Revision = revision;
@@ -101,6 +104,7 @@ internal sealed class ModSettings
     internal bool LocalizationCacheEnabled { get; }
     internal bool ConfigWriteCoalescingEnabled { get; }
     internal bool ConfigAutoReloadEnabled { get; }
+    internal bool LogFilteringEnabled { get; }
     internal float TimeoutProtectionSeconds { get; }
     internal LogPolicy Logging { get; }
     internal long Revision { get; }
@@ -111,6 +115,7 @@ internal sealed class ModSettings
                LocalizationCacheEnabled == other.LocalizationCacheEnabled &&
                ConfigWriteCoalescingEnabled == other.ConfigWriteCoalescingEnabled &&
                ConfigAutoReloadEnabled == other.ConfigAutoReloadEnabled &&
+               LogFilteringEnabled == other.LogFilteringEnabled &&
                TimeoutProtectionSeconds == other.TimeoutProtectionSeconds;
     }
 
@@ -122,7 +127,7 @@ internal sealed class ModSettings
     internal ModSettings WithRevision(long revision)
     {
         return new ModSettings(ProfilingEnabled, LocalizationCacheEnabled,
-            ConfigWriteCoalescingEnabled, TimeoutProtectionSeconds, Logging, revision, ConfigAutoReloadEnabled);
+            ConfigWriteCoalescingEnabled, TimeoutProtectionSeconds, Logging, revision, ConfigAutoReloadEnabled, LogFilteringEnabled);
     }
 }
 
@@ -139,7 +144,7 @@ internal sealed class ModConfiguration : IDisposable
     private readonly Timer _timer;
     private ModSettings _snapshot = CreateFallback();
     private int _disposed;
-    private int _reloadBusy;
+    private readonly object _ioLock = new();
     private bool _startupCaptured;
     private string? _loadedText;
     private string? _candidateText;
@@ -178,6 +183,7 @@ internal sealed class ModConfiguration : IDisposable
             if (key == "LocalizationCacheEnabled") return settings.LocalizationCacheEnabled;
             if (key == "ConfigWriteCoalescingEnabled") return settings.ConfigWriteCoalescingEnabled;
             if (key == "ConfigAutoReloadEnabled") return settings.ConfigAutoReloadEnabled;
+            if (key == "LogFilteringEnabled") return settings.LogFilteringEnabled;
             if (key == "TimeoutProtectionSeconds") return settings.TimeoutProtectionSeconds;
         }
         throw new ArgumentException("Unknown setting: " + section + "." + key + ".");
@@ -229,14 +235,18 @@ internal sealed class ModConfiguration : IDisposable
     private void SaveEdit(Func<string, string> edit)
     {
         if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(nameof(ModConfiguration));
-        if (Interlocked.CompareExchange(ref _reloadBusy, 1, 0) != 0)
-            throw new InvalidOperationException("Another configuration reload or save is in progress; retry the change.");
         string? temporary = null;
         bool restartRequired = false;
+        Monitor.Enter(_ioLock);
         try
         {
             string original = ReadConfigText();
             string edited = edit(original);
+            if (edited == original)
+            {
+                if (original != _loadedText) TryReload(immediate: true);
+                return;
+            }
             ModSettings parsed = Parse(edited, _loadedText == null ? null : Snapshot, out string warning);
             byte[] bytes = ConfigEncoding.GetBytes(edited);
             if (bytes.Length > MaximumFileBytes)
@@ -273,11 +283,11 @@ internal sealed class ModConfiguration : IDisposable
                 try { File.Delete(temporary); }
                 catch (Exception ex) { Notify(_warning, "Could not remove temporary configuration file: " + ex.Message); }
             }
-            Volatile.Write(ref _reloadBusy, 0);
+            Monitor.Exit(_ioLock);
         }
     }
 
-    private static string EditSetting(string text, string section, string key, string value)
+    private static string EditSetting(string text, string section, string key, string value, bool onlyIfMissing = false)
     {
         string activeSection = string.Empty;
         int insertAt = -1;
@@ -298,6 +308,7 @@ internal sealed class ModConfiguration : IDisposable
                 int separator = raw.IndexOf('=');
                 if (separator >= 0 && string.Equals(raw.Substring(0, separator).Trim(), key, StringComparison.Ordinal))
                 {
+                    if (onlyIfMissing) return text;
                     int first = separator + 1, last = raw.Length;
                     while (first < last && char.IsWhiteSpace(raw[first])) first++;
                     while (last > first && char.IsWhiteSpace(raw[last - 1])) last--;
@@ -310,13 +321,121 @@ internal sealed class ModConfiguration : IDisposable
             start = next;
         }
         if (valueStart >= 0) return text.Substring(0, valueStart) + value + text.Substring(valueEnd);
-        string newline = text.Contains("\r\n") ? "\r\n" : text.Contains("\n") ? "\n" :
-            text.Contains("\r") ? "\r" : Environment.NewLine;
+        string newline = Newline(text);
         string assignment = key + " = " + value + newline;
         if (insertAt < 0)
             return text + (text.Length > 0 && text[text.Length - 1] != '\r' && text[text.Length - 1] != '\n' ? newline : string.Empty) +
                 "[" + section + "]" + newline + assignment;
         return text.Insert(insertAt, (insertAt > 0 && text[insertAt - 1] != '\r' && text[insertAt - 1] != '\n' ? newline : string.Empty) + assignment);
+    }
+
+    private static string Newline(string text) => text.Contains("\r\n") ? "\r\n" :
+        text.Contains("\n") ? "\n" : text.Contains("\r") ? "\r" : Environment.NewLine;
+
+    internal void EnsureModEntries(Dictionary<string, string>? mods)
+    {
+        SaveEdit(text =>
+        {
+            text = EditSetting(text, "General", "LogFilteringEnabled", "true", onlyIfMissing: true);
+            return StartupSettings.LogFilteringEnabled && mods != null && mods.Count != 0
+                ? PopulateMods(text, mods) : text;
+        });
+    }
+
+    private static string PopulateMods(string text, Dictionary<string, string> mods)
+    {
+        const string marker = "# Mod: ";
+        string newline = Newline(text);
+        var missing = new HashSet<string>(mods.Keys.Where(IsValidGuid), StringComparer.Ordinal);
+        if (missing.Count == 0) return text;
+
+        string Label(string guid) => marker + mods[guid].Replace('\r', ' ').Replace('\n', ' ').Trim() + newline;
+
+        // Sort within each section. Keep duplicate assignments in their original order
+        // and move adjacent user comments with their assignment. Other text stays in place.
+        var sections = new List<List<(int Start, int End, string Key, string Row)>>();
+        List<(int Start, int End, string Key, string Row)>? current = null;
+        int insertAt = -1, comments = -1, label = -1;
+        for (int start = 0; start < text.Length;)
+        {
+            int end = GetLineEnd(text, start, out int next);
+            string raw = text.Substring(start, end - start);
+            string line = (start == 0 ? raw.TrimStart('\uFEFF') : raw).Trim();
+            if (line.StartsWith("[", StringComparison.Ordinal))
+            {
+                current = null;
+                if (line == "[Logging.Mods]")
+                {
+                    current = new();
+                    sections.Add(current);
+                    insertAt = next;
+                }
+            }
+            else if (current != null)
+            {
+                insertAt = next;
+                if (line.Length > 0 && (line[0] == '#' || line[0] == ';'))
+                {
+                    if (comments < 0) comments = start;
+                    label = raw.StartsWith(marker, StringComparison.Ordinal) ? start : -1;
+                    start = next;
+                    continue;
+                }
+
+                int equals = raw.IndexOf('=');
+                string key = equals > 0 ? raw.Substring(0, equals).Trim() : string.Empty;
+                if (IsValidGuid(key))
+                {
+                    int first = comments < 0 ? start : comments;
+                    string row = text.Substring(first, end - first);
+                    if (mods.ContainsKey(key))
+                    {
+                        missing.Remove(key);
+                        int prefixEnd = label < 0 ? start : label;
+                        row = text.Substring(first, prefixEnd - first) + Label(key) + raw;
+                    }
+                    current.Add((first, end, key, row));
+                }
+            }
+            comments = label = -1;
+            start = next;
+        }
+
+        if (insertAt < 0)
+        {
+            if (text.Length > 0 && !text.EndsWith("\n") && !text.EndsWith("\r")) text += newline;
+            text += "[Logging.Mods]" + newline;
+            insertAt = text.Length;
+            sections.Add(new());
+        }
+
+        var output = new StringBuilder(text.Length);
+        int cursor = 0;
+        foreach (var section in sections)
+        {
+            var rows = section.Select(entry => (entry.Key, entry.Row));
+            bool last = ReferenceEquals(section, sections[sections.Count - 1]);
+            if (last)
+                rows = rows.Concat(missing.Select(key => (key, Label(key) + key + " = " + LogPolicy.DefaultGroups)));
+            var sorted = rows.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray();
+            for (int i = 0; i < section.Count; i++)
+            {
+                var original = section[i];
+                output.Append(text, cursor, original.Start - cursor).Append(sorted[i].Row);
+                cursor = original.End;
+            }
+
+            if (sorted.Length == section.Count) continue;
+            output.Append(text, cursor, insertAt - cursor);
+            cursor = insertAt;
+            if (output.Length > 0 && output[output.Length - 1] != '\n' && output[output.Length - 1] != '\r')
+                output.Append(newline);
+            // Separate introductory instructions from the first sortable row.
+            if (section.Count == 0) output.Append(newline);
+            for (int i = section.Count; i < sorted.Length; i++)
+                output.Append(sorted[i].Row).Append(newline);
+        }
+        return output.Append(text, cursor, text.Length - cursor).ToString();
     }
 
     private static int GetLineEnd(string text, int start, out int next)
@@ -352,7 +471,7 @@ internal sealed class ModConfiguration : IDisposable
     private bool TryReload(bool immediate)
     {
         if (Volatile.Read(ref _disposed) != 0 ||
-            Interlocked.CompareExchange(ref _reloadBusy, 1, 0) != 0)
+            !Monitor.TryEnter(_ioLock))
         {
             return false;
         }
@@ -409,7 +528,7 @@ internal sealed class ModConfiguration : IDisposable
         }
         finally
         {
-            Volatile.Write(ref _reloadBusy, 0);
+            Monitor.Exit(_ioLock);
         }
     }
 
@@ -491,6 +610,9 @@ internal sealed class ModConfiguration : IDisposable
             writer.WriteLine("# Reload other mods' BepInEx cfg files after local file edits. Restart required.");
             writer.WriteLine("# Each mod determines whether its changed values take effect during play.");
             writer.WriteLine("ConfigAutoReloadEnabled = false");
+            writer.WriteLine("# Filter plugin logs and list loaded plugins under [Logging.Mods]. Restart required.");
+            writer.WriteLine("# Turning this off keeps saved rules and lets BepInEx handle logging normally.");
+            writer.WriteLine("LogFilteringEnabled = true");
             writer.WriteLine("# Set to 0 to disable the timeout floor. Longer original timeouts are retained.");
             writer.WriteLine("TimeoutProtectionSeconds = 120");
             writer.WriteLine();
@@ -499,7 +621,7 @@ internal sealed class ModConfiguration : IDisposable
             writer.WriteLine("# Groups: Errors (Fatal + Error), Warnings, Information (Message + Info), Debug.");
             writer.WriteLine("# Use None to disable a mod's default logger; combine group names with commas.");
             writer.WriteLine("# Unity and unattributed/custom loggers pass through unchanged.");
-            writer.WriteLine("# author.examplemod = Errors, Warnings");
+            writer.WriteLine("# Loaded plugins are listed at startup. Existing rules are retained.");
         }
         catch (IOException) when (File.Exists(_configPath))
         {
@@ -521,6 +643,7 @@ internal sealed class ModConfiguration : IDisposable
         bool localization = previous.LocalizationCacheEnabled;
         bool coalescing = previous.ConfigWriteCoalescingEnabled;
         bool autoReload = previous.ConfigAutoReloadEnabled;
+        bool filtering = previous.LogFilteringEnabled;
         float timeout = previous.TimeoutProtectionSeconds;
         Dictionary<string, LogGroups> mods = new(StringComparer.Ordinal);
         int invalidCount = 0;
@@ -596,7 +719,8 @@ internal sealed class ModConfiguration : IDisposable
                 continue;
             }
             if (key != "ProfilingEnabled" && key != "LocalizationCacheEnabled" &&
-                key != "ConfigWriteCoalescingEnabled" && key != "ConfigAutoReloadEnabled") continue;
+                key != "ConfigWriteCoalescingEnabled" && key != "ConfigAutoReloadEnabled" &&
+                key != "LogFilteringEnabled") continue;
             if (!bool.TryParse(value, out bool enabled))
             {
                 Invalid(lineNumber);
@@ -605,6 +729,7 @@ internal sealed class ModConfiguration : IDisposable
             if (key == "ProfilingEnabled") profiling = enabled;
             else if (key == "LocalizationCacheEnabled") localization = enabled;
             else if (key == "ConfigWriteCoalescingEnabled") coalescing = enabled;
+            else if (key == "LogFilteringEnabled") filtering = enabled;
             else autoReload = enabled;
         }
 
@@ -612,7 +737,7 @@ internal sealed class ModConfiguration : IDisposable
             " invalid configuration entr" + (invalidCount == 1 ? "y" : "ies") + " (first on line " + firstInvalidLine +
             "). Valid entries were applied; affected settings retain their current or default values.";
         return new ModSettings(profiling ?? legacyMode ?? previous.ProfilingEnabled, localization, coalescing, timeout,
-            new LogPolicy(mods), configAutoReloadEnabled: autoReload);
+            new LogPolicy(mods), configAutoReloadEnabled: autoReload, logFilteringEnabled: filtering);
     }
 
     private static bool TryParseGroups(string value, out LogGroups groups)

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using BepInEx.Bootstrap;
 
 namespace LoadTimeProfiler;
 
@@ -75,7 +77,7 @@ public static class RuntimeEntrypoint
         if (!LoadTimeProfilerPatcher.AnyStartupFeatureEnabled)
         {
             ConfigAutoReload.Start();
-            ConfigManagerIntegration.TryRegister();
+            RegisterModSettings();
             return;
         }
 
@@ -152,7 +154,33 @@ public static class RuntimeEntrypoint
 
         // Begin watching after the startup config-save scope has been flushed.
         ConfigAutoReload.Start();
-        ConfigManagerIntegration.TryRegister();
+        RegisterModSettings();
+    }
+
+    private static void RegisterModSettings()
+    {
+        ModConfiguration? configuration = LoadTimeProfilerPatcher.Configuration;
+        if (configuration == null) return;
+
+        var mods = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            if (configuration.StartupSettings.LogFilteringEnabled)
+            {
+                foreach (var info in Chainloader.PluginInfos.Values)
+                {
+                    if (info.Instance == null || info.Metadata.GUID == LoadTimeProfilerPatcher.ModGUID) continue;
+                    mods[info.Metadata.GUID] = info.Metadata.Name;
+                }
+            }
+            configuration.EnsureModEntries(LogFiltering.ConflictName == null ? mods : null);
+        }
+        catch (Exception ex)
+        {
+            LoadTimeProfilerPatcher.LogWarning("Could not populate [Logging.Mods]. Existing rules remain available: " + ex.Message);
+        }
+
+        ConfigManagerIntegration.TryRegister(configuration, mods);
     }
 
     internal static void HandleChainloaderFailure(Exception exception)

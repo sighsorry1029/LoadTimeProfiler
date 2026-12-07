@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.4
+
+- Simplified loading reports. Each startup or world entry shows its total in seconds, the longest stages and their share of the wait. Reconnects and failed attempts keep separate entries.
+- Show up to ten mods per ranking with at least 0.10 seconds of measured plugin initialization or world setup callbacks. Removed individual plugin Start hooks and duplicate report headers.
+- Added a PowerShell reader in the GitHub repository to export totals, stages and mod rankings from text logs to CSV.
+- Added `LogFilteringEnabled` under `[General]`. It defaults to true. Turn it off and restart to skip filtering, automatic rule generation and per-mod checkboxes while keeping saved rules.
+- Clients and dedicated servers now list loaded plugins by GUID under `[Logging.Mods]` when filtering is active. New entries allow errors and warnings. Existing choices survive upgrades and temporarily missing mods. Edit the file or use ConfigManager to change individual rules during play.
+
 ## 1.3.3
 
 - Shortened the README and clarified where to find timing reports, how to read them, and which settings to use alongside other mods.

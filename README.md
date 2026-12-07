@@ -14,10 +14,10 @@ Find out which mods take the most time to start and where the wait happens when 
 | Lobby to World | From the start of the world transition until the local player spawns. |
 | Server Startup | From the patcher's startup callback until world generation finishes on the dedicated server. |
 
-The top of the log shows startup time and the latest world entry in seconds. Each attempt has its own numbered section below. A dash means the measurement has not finished.
+Each numbered section starts with the elapsed time in seconds and your role. Reconnecting adds another section to the same file. The file can be empty until the first measurement finishes.
 
 - **Stages** shows the five longest stretches of loading and their share of the total. Other includes the remaining time. A stage can include waiting.
-- **Plugin initialization** and **Plugin Start** show the slowest measured plugin calls. **Mod callbacks** covers callbacks on ObjectDB.Awake and ZNetScene.Awake. Each list shows up to ten entries that took at least 0.01 seconds.
+- **Plugin initialization** shows time spent creating plugins, including Awake and OnEnable. **Mod callbacks** shows measured callbacks on ObjectDB.Awake and ZNetScene.Awake. Each list shows up to ten mods with at least 0.10 seconds of measured time. Empty lists are omitted.
 - Mod timings overlap stages. Adding them to the stage totals would count some time twice.
 
 ## Settings
@@ -29,7 +29,19 @@ Edit `BepInEx/config/sighsorry.LoadTimeProfiler.cfg`. Changes under `[General]` 
 - **Startup.** Translation caching and batching of automatic config writes are on by default.
 - **Connection timeouts.** `TimeoutProtectionSeconds` sets a local minimum of 120 seconds by default for supported connections and mod send queues. Set it to `0` to disable it. Configure each endpoint where you want protection.
 - **Server config edits.** Set `ConfigAutoReloadEnabled = true` and restart once. After that, saving another mod's registered BepInEx cfg file reloads its values locally. Each mod determines which changes take effect during play.
-- **Mod logging.** Rules under `[Logging.Mods]` take effect when you save. By default, each mod's standard BepInEx logger shows fatal errors, errors, and warnings. To troubleshoot one mod, set its GUID entry to `Errors, Warnings, Information, Debug`. Unity logs and messages from separate custom loggers pass through.
+- **Mod logging.** Set `LogFilteringEnabled = false` and restart to leave logging to BepInEx and other installed mods. This skips the filter patches, automatic listing and per-mod checkboxes. Saved rules remain available when you turn filtering back on.
+
+With filtering enabled (the default), clients and dedicated servers list loaded plugins under `[Logging.Mods]`, sorted by GUID. Each `# Mod:` comment shows the display name. Existing rules stay in the file even if a plugin is absent. New plugins allow `Errors, Warnings` by default.
+
+To troubleshoot a mod, edit its line and save. For example, replace the sample GUID below with the exact GUID already in your file.
+
+~~~ini
+[Logging.Mods]
+# Mod: Example Mod
+author.ExampleMod = Errors, Warnings, Information, Debug
+~~~
+
+While filtering is enabled, use any combination of these groups, or `None` to silence that plugin's default BepInEx logger. Changes apply locally to subsequent messages, even with profiling and automatic config reload disabled. Restart to capture startup messages again. Unity logs and messages from separate, unattributed loggers pass through.
 
 ## Compatibility
 

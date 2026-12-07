@@ -14,11 +14,11 @@ Logout, failure or a new connection can end an attempt early. Compare completed 
 
 ## Standard report
 
-The header shows startup and the latest world entry. Each attempt remains in the log, including its role and any failure status. Dedicated servers show server startup only. Reopen the log if your viewer does not refresh the header.
+The filename records the start date and time. Each finished attempt adds a numbered section with its elapsed time, role and any failure status. The file can be empty until startup finishes. Dedicated servers show server startup only.
 
 Times use seconds. Both builds show two decimals. A positive total below 0.01 seconds appears as <0.01 s. Stages are consecutive intervals between milestones. The five longest intervals of at least 0.01 seconds appear separately. Other covers the rest. Percentages use the unrounded session total and may not add to 100 after rounding. A positive share that would round to zero appears as <1%.
 
-The mod rankings show up to ten entries per group, each at least 0.01 seconds. Initialization covers construction, Awake and OnEnable. Start measures eligible declared methods. Mod callbacks cover measured synchronous Harmony callbacks on ObjectDB.Awake and ZNetScene.Awake. A missing entry can fall below the cutoff or outside these paths. Removing a mod will not necessarily save the displayed time.
+The mod rankings show up to ten entries per group. Each mod must reach 0.10 seconds before rounding, summed within that group. Empty groups are omitted. Initialization covers construction, Awake and OnEnable. The standard patcher skips individual plugin Start methods. Mod callbacks cover measured synchronous Harmony callbacks on ObjectDB.Awake and ZNetScene.Awake. Mod timings can overlap stages, so adding them to stage times would double count work. Removing a mod will not necessarily save the displayed time.
 
 ## Choosing a build
 
@@ -26,7 +26,7 @@ On `main`, Debug and Release use the same compact instrumentation and report. Th
 
 ## Comparing runs
 
-Each process writes one UTF-8 .log file. The reader accepts format 2 and earlier format 1 text reports. It groups records by file and session heading. It also accepts the extra tables in historical Debug logs and logs from the detailed branch.
+Each process writes one UTF-8 .log file. The reader recognizes compact reports by their numbered sections and elapsed times. It labels these reports Standard and also reads older formats 1 and 2. It groups records by file and session heading. It also accepts the extra tables in historical Debug logs and logs from the detailed branch.
 
 Default output includes TotalSeconds and compatible millisecond columns. For an upper bound, TotalBelowSeconds, BelowSeconds or ShareBelowPercent holds the bound and the exact value is empty. Use -Section stages or -Section rankings for the displayed lists. Raw detail sections keep the source units (seconds in format 2, milliseconds in format 1).
 

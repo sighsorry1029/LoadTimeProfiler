@@ -14,7 +14,7 @@ namespace LoadTimeProfiler;
 public static class LoadTimeProfilerPatcher
 {
     internal const string ModName = "LoadTimeProfiler";
-    internal const string ModVersion = "1.3.3";
+    internal const string ModVersion = "1.3.4";
     internal const string Author = "sighsorry";
     internal const string ModGUID = Author + ".LoadTimeProfiler";
     internal const string ConfigFileName = ModGUID + ".cfg";
@@ -86,7 +86,10 @@ public static class LoadTimeProfilerPatcher
         catch (Exception ex) { LogError("Could not inject runtime entrypoint: " + ex); }
     }
 
-    public static void Finish() => LogFiltering.CheckForConflicts();
+    public static void Finish()
+    {
+        if (Configuration?.StartupSettings.LogFilteringEnabled == true) LogFiltering.CheckForConflicts();
+    }
 
     private static void InjectRuntimeEntrypoint(AssemblyDefinition assembly)
     {

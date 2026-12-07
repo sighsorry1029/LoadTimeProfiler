@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -25,13 +26,12 @@ internal static class ConfigManagerIntegration
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal static void TryRegister()
+    internal static void TryRegister(ModConfiguration configuration, Dictionary<string, string> mods)
     {
         if (Volatile.Read(ref _stopped) != 0 ||
             Interlocked.Exchange(ref _attempted, 1) != 0 ||
             LoadTimeProfilerPatcher.IsDedicatedServer) return;
-        ModConfiguration? configuration = LoadTimeProfilerPatcher.Configuration;
-        if (configuration == null || !Chainloader.PluginInfos.TryGetValue(ManagerGuid, out var plugin) ||
+        if (!Chainloader.PluginInfos.TryGetValue(ManagerGuid, out var plugin) ||
             plugin.Instance == null) return;
 
         try
@@ -76,6 +76,9 @@ internal static class ConfigManagerIntegration
             AddSetting("General", "ConfigAutoReloadEnabled", "Automatically reload other mods' BepInEx cfg files after local file edits. " +
                 "Each mod determines whether changed values take effect during play and whether they synchronize to clients. " +
                 "Does not control LoadTimeProfiler's live logging settings. Restart required.", typeof(bool), false);
+            AddSetting("General", "LogFilteringEnabled", "Filter plugin logs and list loaded plugins under Logging.Mods. " +
+                "Turning this off keeps saved rules and hides per-mod controls. Restart required.",
+                typeof(bool), true);
             AddSetting("General", "TimeoutProtectionSeconds", "Minimum supported connection timeout in seconds. " +
                 "Applies locally on clients, hosts and dedicated servers; not synchronized. " +
                 "Use 0 to disable this protection. Longer original timeouts remain. Restart required.", typeof(float), 120f);
@@ -89,23 +92,18 @@ internal static class ConfigManagerIntegration
                 string status = "Disabled: " + conflict + " is loaded.";
                 Add("Logging - Mods", "Status", conflictDescription!, typeof(string), status, () => status, null);
             }
-            List<(string Guid, string Name)> mods = new();
             Dictionary<string, int> nameCounts = new(StringComparer.Ordinal);
-            foreach (var info in Chainloader.PluginInfos.Values)
+            foreach (string name in mods.Values)
             {
-                if (info.Instance == null || info.Metadata.GUID == LoadTimeProfilerPatcher.ModGUID) continue;
-                string name = info.Metadata.Name;
-                mods.Add((info.Metadata.GUID, name));
                 nameCounts.TryGetValue(name, out int count);
                 nameCounts[name] = count + 1;
             }
-            mods.Sort((left, right) => StringComparer.Ordinal.Compare(left.Guid, right.Guid));
             HashSet<string> labels = new(StringComparer.Ordinal);
             if (conflict != null) labels.Add("Status");
-            foreach (var mod in mods)
+            foreach (var mod in mods.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
-                string guid = mod.Guid;
-                string label = nameCounts[mod.Name] > 1 ? mod.Name + " [" + guid + "]" : mod.Name;
+                string guid = mod.Key;
+                string label = nameCounts[mod.Value] > 1 ? mod.Value + " [" + guid + "]" : mod.Value;
                 // A plugin name may itself look like one of the disambiguated labels.
                 while (!labels.Add(label)) label += " [" + guid + "]";
                 string description = "Mod GUID: " + guid + ". " + (conflictDescription ??
@@ -114,7 +112,7 @@ internal static class ConfigManagerIntegration
                     "select all for every log, or clear all to silence this logger. Changes apply immediately. " +
                     "Unity logs and unowned custom/shared Manual loggers are always allowed by LoadTimeProfiler.");
                 Add("Logging - Mods", label, description,
-                    typeof(LogGroups), LogGroups.Errors | LogGroups.Warnings,
+                    typeof(LogGroups), LogPolicy.DefaultGroups,
                     () => GroupValues[(int)configuration.GetModLogGroups(guid)],
                     conflict == null ? value => configuration.SetModLogGroups(guid, (LogGroups)value) : null);
             }
