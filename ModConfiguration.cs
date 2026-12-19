@@ -88,13 +88,15 @@ internal sealed class ModSettings
         LogPolicy logging,
         long revision = 0,
         bool configAutoReloadEnabled = false,
-        bool logFilteringEnabled = true)
+        bool logFilteringEnabled = true,
+        bool logOutputBackupEnabled = true)
     {
         ProfilingEnabled = profilingEnabled;
         LocalizationCacheEnabled = localizationCacheEnabled;
         ConfigWriteCoalescingEnabled = configWriteCoalescingEnabled;
         ConfigAutoReloadEnabled = configAutoReloadEnabled;
         LogFilteringEnabled = logFilteringEnabled;
+        LogOutputBackupEnabled = logOutputBackupEnabled;
         TimeoutProtectionSeconds = timeoutProtectionSeconds;
         Logging = logging;
         Revision = revision;
@@ -105,6 +107,7 @@ internal sealed class ModSettings
     internal bool ConfigWriteCoalescingEnabled { get; }
     internal bool ConfigAutoReloadEnabled { get; }
     internal bool LogFilteringEnabled { get; }
+    internal bool LogOutputBackupEnabled { get; }
     internal float TimeoutProtectionSeconds { get; }
     internal LogPolicy Logging { get; }
     internal long Revision { get; }
@@ -116,6 +119,7 @@ internal sealed class ModSettings
                ConfigWriteCoalescingEnabled == other.ConfigWriteCoalescingEnabled &&
                ConfigAutoReloadEnabled == other.ConfigAutoReloadEnabled &&
                LogFilteringEnabled == other.LogFilteringEnabled &&
+               LogOutputBackupEnabled == other.LogOutputBackupEnabled &&
                TimeoutProtectionSeconds == other.TimeoutProtectionSeconds;
     }
 
@@ -127,7 +131,8 @@ internal sealed class ModSettings
     internal ModSettings WithRevision(long revision)
     {
         return new ModSettings(ProfilingEnabled, LocalizationCacheEnabled,
-            ConfigWriteCoalescingEnabled, TimeoutProtectionSeconds, Logging, revision, ConfigAutoReloadEnabled, LogFilteringEnabled);
+            ConfigWriteCoalescingEnabled, TimeoutProtectionSeconds, Logging, revision,
+            ConfigAutoReloadEnabled, LogFilteringEnabled, LogOutputBackupEnabled);
     }
 }
 
@@ -184,6 +189,7 @@ internal sealed class ModConfiguration : IDisposable
             if (key == "ConfigWriteCoalescingEnabled") return settings.ConfigWriteCoalescingEnabled;
             if (key == "ConfigAutoReloadEnabled") return settings.ConfigAutoReloadEnabled;
             if (key == "LogFilteringEnabled") return settings.LogFilteringEnabled;
+            if (key == "LogOutputBackupEnabled") return settings.LogOutputBackupEnabled;
             if (key == "TimeoutProtectionSeconds") return settings.TimeoutProtectionSeconds;
         }
         throw new ArgumentException("Unknown setting: " + section + "." + key + ".");
@@ -336,6 +342,7 @@ internal sealed class ModConfiguration : IDisposable
     {
         SaveEdit(text =>
         {
+            text = EditSetting(text, "General", "LogOutputBackupEnabled", "true", onlyIfMissing: true);
             text = EditSetting(text, "General", "LogFilteringEnabled", "true", onlyIfMissing: true);
             return StartupSettings.LogFilteringEnabled && mods != null && mods.Count != 0
                 ? PopulateMods(text, mods) : text;
@@ -457,10 +464,12 @@ internal sealed class ModConfiguration : IDisposable
         }
     }
 
-    private static ModSettings CreateFallback(bool failOpen = true)
+    private static ModSettings CreateFallback(bool unreadable = true)
     {
+        // An unreadable file may contain an explicit opt-out from saving extra copies.
         return new ModSettings(true, true, true, 120f,
-            new LogPolicy(new Dictionary<string, LogGroups>(StringComparer.Ordinal), failOpen: failOpen));
+            new LogPolicy(new Dictionary<string, LogGroups>(StringComparer.Ordinal), failOpen: unreadable),
+            logOutputBackupEnabled: !unreadable);
     }
 
     private void Poll(object? state)
@@ -613,6 +622,9 @@ internal sealed class ModConfiguration : IDisposable
             writer.WriteLine("# Filter plugin logs and list loaded plugins under [Logging.Mods]. Restart required.");
             writer.WriteLine("# Turning this off keeps saved rules and lets BepInEx handle logging normally.");
             writer.WriteLine("LogFilteringEnabled = true");
+            writer.WriteLine("# Clients and local hosts keep the last 20 LogOutput.log backups in BepInEx/config/LoadTimeProfiler/LogOutput/.");
+            writer.WriteLine("# Takes effect on the next launch. Turning this off keeps existing backups.");
+            writer.WriteLine("LogOutputBackupEnabled = true");
             writer.WriteLine("# Set to 0 to disable the timeout floor. Longer original timeouts are retained.");
             writer.WriteLine("TimeoutProtectionSeconds = 120");
             writer.WriteLine();
@@ -637,13 +649,14 @@ internal sealed class ModConfiguration : IDisposable
     {
         // A readable file is interpreted per entry. Only an unreadable initial file
         // uses fail-open logging; an invalid individual rule starts at normal defaults.
-        previous ??= CreateFallback(failOpen: false);
+        previous ??= CreateFallback(unreadable: false);
         bool? profiling = null;
         bool? legacyMode = null;
         bool localization = previous.LocalizationCacheEnabled;
         bool coalescing = previous.ConfigWriteCoalescingEnabled;
         bool autoReload = previous.ConfigAutoReloadEnabled;
         bool filtering = previous.LogFilteringEnabled;
+        bool logOutputBackup = previous.LogOutputBackupEnabled;
         float timeout = previous.TimeoutProtectionSeconds;
         Dictionary<string, LogGroups> mods = new(StringComparer.Ordinal);
         int invalidCount = 0;
@@ -720,7 +733,7 @@ internal sealed class ModConfiguration : IDisposable
             }
             if (key != "ProfilingEnabled" && key != "LocalizationCacheEnabled" &&
                 key != "ConfigWriteCoalescingEnabled" && key != "ConfigAutoReloadEnabled" &&
-                key != "LogFilteringEnabled") continue;
+                key != "LogFilteringEnabled" && key != "LogOutputBackupEnabled") continue;
             if (!bool.TryParse(value, out bool enabled))
             {
                 Invalid(lineNumber);
@@ -730,6 +743,7 @@ internal sealed class ModConfiguration : IDisposable
             else if (key == "LocalizationCacheEnabled") localization = enabled;
             else if (key == "ConfigWriteCoalescingEnabled") coalescing = enabled;
             else if (key == "LogFilteringEnabled") filtering = enabled;
+            else if (key == "LogOutputBackupEnabled") logOutputBackup = enabled;
             else autoReload = enabled;
         }
 
@@ -737,7 +751,8 @@ internal sealed class ModConfiguration : IDisposable
             " invalid configuration entr" + (invalidCount == 1 ? "y" : "ies") + " (first on line " + firstInvalidLine +
             "). Valid entries were applied; affected settings retain their current or default values.";
         return new ModSettings(profiling ?? legacyMode ?? previous.ProfilingEnabled, localization, coalescing, timeout,
-            new LogPolicy(mods), configAutoReloadEnabled: autoReload, logFilteringEnabled: filtering);
+            new LogPolicy(mods), configAutoReloadEnabled: autoReload, logFilteringEnabled: filtering,
+            logOutputBackupEnabled: logOutputBackup);
     }
 
     private static bool TryParseGroups(string value, out LogGroups groups)

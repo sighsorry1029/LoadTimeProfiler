@@ -34,6 +34,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
     private bool configAutoReloadEnabled;
     private bool shutUpConflictFixture;
     private bool logFilteringEnabled;
+    private bool logOutputBackupEnabled;
     private bool PassThrough { get { return !logFilteringEnabled || shutUpConflictFixture; } }
     private string reportPath;
     private string startupReport;
@@ -118,6 +119,12 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         startupFeaturesEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_STARTUP") != "disabled";
         configAutoReloadEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_AUTO_RELOAD") == "enabled";
         logFilteringEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_LOG_FILTER") == "enabled";
+        logOutputBackupEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_BACKUP") == "enabled";
+        string backups = Path.Combine(Paths.ConfigPath, "LoadTimeProfiler", "LogOutput");
+        string[] saved = Directory.Exists(backups) ? Directory.GetFiles(backups, "*.log") : Array.Empty<string>();
+        Record("preloader: only opted-in clients archive the previous session before the log resets",
+            dedicated || !logOutputBackupEnabled ? saved.Length == 0 :
+            saved.Length == 1 && File.ReadAllText(saved[0]) == "previous smoke session");
         results.Add("LOG_FILTERING=" + logFilteringEnabled);
         shutUpConflictFixture = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_SHUTUP_FIXTURE") == "enabled";
         results.Add("STARTUP_FEATURES=" + (startupFeaturesEnabled ? "enabled" : "disabled"));
@@ -291,6 +298,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         Record("GUID cfg uses exactly General and Logging.Mods with the current startup keys",
             sections.SetEquals(new[] { "General", "Logging.Mods" }) &&
             ReadConfigValue(text, "General", "LogFilteringEnabled") == (logFilteringEnabled ? "true" : "false") &&
+            ReadConfigValue(text, "General", "LogOutputBackupEnabled") == (logOutputBackupEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "ProfilingEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "LocalizationCacheEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "ConfigWriteCoalescingEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
@@ -346,9 +354,9 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 Equals(EntryProperty(statusEntry, "ReadOnly"), true) &&
                 ((string)EntryProperty(statusEntry, "Description")).Contains("Remove the overlapping patcher and restart") : !hasStatus);
         string[] names = { "General.ProfilingEnabled", "General.LocalizationCacheEnabled", "General.ConfigWriteCoalescingEnabled",
-            "General.ConfigAutoReloadEnabled", "General.LogFilteringEnabled", "General.TimeoutProtectionSeconds" };
-        Type[] types = { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(float) };
-        object[] defaults = { true, true, true, false, true, 120f };
+            "General.ConfigAutoReloadEnabled", "General.LogFilteringEnabled", "General.LogOutputBackupEnabled", "General.TimeoutProtectionSeconds" };
+        Type[] types = { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(float) };
+        object[] defaults = { true, true, true, false, true, true, 120f };
         int expectedSettingCount = names.Length + (logFilteringEnabled ? loadedPlugins + (shutUpConflictFixture ? 1 : 0) : 0);
         Record("manager: collection has the expected startup and logging entries",
             settings.Count == expectedSettingCount);
@@ -375,6 +383,13 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             schema && generalEntries == names.Length &&
             categories.SetEquals(logFilteringEnabled ? new[] { "General", "Logging - Mods" } : new[] { "General" }));
         if (!schema) yield break;
+        object backup = settings["General.LogOutputBackupEnabled"];
+        EntrySet(backup, !logOutputBackupEnabled);
+        Record("manager: the client backup toggle saves the next launch preference",
+            Equals(EntryGet(backup), !logOutputBackupEnabled) &&
+            ReadConfigValue(File.ReadAllText(configPath), "General", "LogOutputBackupEnabled") ==
+                (logOutputBackupEnabled ? "false" : "true"));
+        EntrySet(backup, logOutputBackupEnabled);
         if (!logFilteringEnabled)
         {
             object toggle = settings["General.LogFilteringEnabled"];

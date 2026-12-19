@@ -79,6 +79,9 @@ internal static class ConfigManagerIntegration
             AddSetting("General", "LogFilteringEnabled", "Filter plugin logs and list loaded plugins under Logging.Mods. " +
                 "Turning this off keeps saved rules and hides per-mod controls. Restart required.",
                 typeof(bool), true);
+            AddSetting("General", "LogOutputBackupEnabled", "Back up the previous LogOutput.log when the game starts. " +
+                "Clients and local hosts keep the last 20 backups in BepInEx/config/LoadTimeProfiler/LogOutput/. " +
+                "Turning this off keeps existing backups. Restart required.", typeof(bool), true);
             AddSetting("General", "TimeoutProtectionSeconds", "Minimum supported connection timeout in seconds. " +
                 "Applies locally on clients, hosts and dedicated servers; not synchronized. " +
                 "Use 0 to disable this protection. Longer original timeouts remain. Restart required.", typeof(float), 120f);

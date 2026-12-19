@@ -26,6 +26,7 @@ Edit `BepInEx/config/sighsorry.LoadTimeProfiler.cfg`. Changes under `[General]` 
 
 - **Profiling.** Leave `ProfilingEnabled = true` to measure startup, world entry, plugin initialization and selected Harmony callbacks. Timing hooks can add loading time. Set it to `false` to stop profiling while keeping the other features available.
 - **Reports.** Each process writes one text log. The optional PowerShell reader exports totals, stages and mod rankings to CSV. Debug and Release both write the same compact report.
+- **BepInEx log backups.** On launch, clients and local hosts save the previous `LogOutput.log` in `BepInEx/config/LoadTimeProfiler/LogOutput/`. The last 20 backups are kept separately from timing reports. Set `LogOutputBackupEnabled = false` to stop new backups. Backups require BepInEx disk logging with `AppendLog = false`.
 - **Startup.** Translation caching and batching of automatic config writes are on by default.
 - **Connection timeouts.** `TimeoutProtectionSeconds` sets a local minimum of 120 seconds by default for supported connections and mod send queues. Set it to `0` to disable it. Configure each endpoint where you want protection.
 - **Server config edits.** Set `ConfigAutoReloadEnabled = true` and restart once. After that, saving another mod's registered BepInEx cfg file reloads its values locally. Each mod determines which changes take effect during play.

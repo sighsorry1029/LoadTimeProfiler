@@ -47,6 +47,7 @@ internal static class LogFilteringTests
         scratch = args[3];
         Run("fresh configuration defaults known mods to errors and warnings", DefaultConfiguration);
         Run("log filtering is startup-only and preserves saved rules across restarts", LogFilteringToggle);
+        Run("LogOutput backups work independently of profiling and filtering and apply on restart", LogOutputBackupToggle);
         Run("profiling switch and old mode fallback", ProfilingSwitch);
         Run("partial General settings use initial defaults and retain current values", GeneralSchema);
         Run("the DLL exposes one BepInEx patcher contract", SinglePatcherContract);
@@ -168,7 +169,7 @@ internal static class LogFilteringTests
     {
         string path = PathFor("filter-toggle");
         string rules = "[Logging.Mods]\n# custom rule\nmod.z = None\nmod.a = Debug\n";
-        File.WriteAllText(path, "[General]\nLogFilteringEnabled = false\n" + rules);
+        File.WriteAllText(path, "[General]\nLogFilteringEnabled = false\nLogOutputBackupEnabled = true\n" + rules);
         var mods = new Dictionary<string, string> { { "mod.a", "Alpha" }, { "mod.new", "New" } };
         int notices = 0;
         object config = NewConfig(path, _ => Interlocked.Increment(ref notices));
@@ -199,6 +200,41 @@ internal static class LogFilteringTests
         finally { DisposeConfig(config); }
     }
 
+    private static void LogOutputBackupToggle()
+    {
+        string path = PathFor("log-output-backup");
+        const string otherSettings = "ProfilingEnabled = false\nLogFilteringEnabled = false\n[Logging.Mods]\nmod.fixture = None\n";
+        File.WriteAllText(path, "[General]\n" + otherSettings);
+        int notices = 0;
+        object config = NewConfig(path, _ => Interlocked.Increment(ref notices));
+        try
+        {
+            UiSet(config, "EnsureModEntries", (object)null);
+            Check(File.ReadAllText(path) == "[General]\nLogOutputBackupEnabled = true\n" + otherSettings &&
+                (bool)Value(Value(config, "StartupSettings"), "LogOutputBackupEnabled"),
+                "An existing file should receive the default backup preference without editing unrelated lines.");
+            UiSet(config, "SetSettingValue", "General", "LogOutputBackupEnabled", false);
+            Check(notices == 1 && !(bool)Invoke(config, "GetSettingValue", "General", "LogOutputBackupEnabled") &&
+                (bool)Value(Value(config, "StartupSettings"), "LogOutputBackupEnabled"),
+                "The saved backup preference should change at the next launch.");
+        }
+        finally { DisposeConfig(config); }
+
+        config = NewConfig(path);
+        try
+        {
+            UiSet(config, "EnsureModEntries", (object)null);
+            Check(!(bool)Value(Value(config, "StartupSettings"), "LogOutputBackupEnabled") &&
+                File.ReadAllText(path) == "[General]\nLogOutputBackupEnabled = false\n" + otherSettings,
+                "Default insertion replaced the saved opt-out or changed another setting.");
+            File.WriteAllText(path, "[General]\nLogOutputBackupEnabled = invalid\nProfilingEnabled = true\n");
+            Reload(config);
+            Check(!(bool)Value(Snapshot(config), "LogOutputBackupEnabled") && (bool)Value(Snapshot(config), "ProfilingEnabled"),
+                "An invalid backup value should retain its last value while other settings reload.");
+        }
+        finally { DisposeConfig(config); }
+    }
+
     private static void DefaultConfiguration()
     {
         string path = PathFor("missing");
@@ -209,7 +245,8 @@ internal static class LogFilteringTests
             string generated = File.ReadAllText(path);
             Check(generated.Contains("[General]") && generated.Contains("ProfilingEnabled = true") &&
                 !generated.Contains("ProfilingMode") && !generated.Contains("JsonReportEnabled") && !generated.Contains("ObservationSeconds") &&
-                generated.Contains("ConfigAutoReloadEnabled = false") && generated.Contains("LogFilteringEnabled = true"),
+                generated.Contains("ConfigAutoReloadEnabled = false") && generated.Contains("LogFilteringEnabled = true") &&
+                generated.Contains("LogOutputBackupEnabled = true"),
                 "The generated configuration does not use the General schema.");
             object snapshot = Snapshot(config);
             Check(!(bool)Value(snapshot, "ConfigAutoReloadEnabled"), "Automatic reload of other mods must be opt-in.");
@@ -636,7 +673,7 @@ internal static class LogFilteringTests
             File.WriteAllText(path, external);
             UiSet(config, "EnsureModEntries", new Dictionary<string, string> { { "org.same", "Same" } });
             string text = File.ReadAllText(path);
-            Check(text.StartsWith(external.Replace("[General]\n", "[General]\nLogFilteringEnabled = true\n") + "\n", StringComparison.Ordinal) && text.Contains("[Logging.Mods]\n") &&
+            Check(text.StartsWith(external.Replace("[General]\n", "[General]\nLogFilteringEnabled = true\nLogOutputBackupEnabled = true\n") + "\n", StringComparison.Ordinal) && text.Contains("[Logging.Mods]\n") &&
                 text.Contains("# Mod: Same\norg.same = Errors, Warnings") &&
                 !(bool)Value(Snapshot(config), "ProfilingEnabled") &&
                 Equals(Invoke(config, "GetModLogGroups", "org.same"), Groups(3)),
@@ -1064,9 +1101,12 @@ internal static class LogFilteringTests
         {
             Check(Allows(Snapshot(initiallyUnreadable), "mod.invalid", LogLevel.Debug),
                 "An unreadable initial document no longer preserves logging through fail-open behavior.");
+            Check(!(bool)Value(Value(initiallyUnreadable, "StartupSettings"), "LogOutputBackupEnabled"),
+                "An unreadable startup config may contain an opt-out from backup.");
             File.WriteAllText(initialPath, "[General]\nProfilingEnabled = invalid\n[Logging.Mods]\nmod.invalid = Bogus\nmod.valid = Information\n");
             Reload(initiallyUnreadable);
             Check((bool)Value(Snapshot(initiallyUnreadable), "ProfilingEnabled") &&
+                (bool)Value(Snapshot(initiallyUnreadable), "LogOutputBackupEnabled") &&
                 Equals(Invoke(initiallyUnreadable, "GetModLogGroups", "mod.invalid"), Groups(3)) &&
                 Equals(Invoke(initiallyUnreadable, "GetModLogGroups", "mod.valid"), Groups(4)),
                 "A readable document inherited synthetic fail-open groups instead of per-entry defaults after initial read failure.");

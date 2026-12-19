@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.5
+
+- Clients and local hosts now back up the previous `LogOutput.log` before BepInEx overwrites it at launch. The latest 20 backups are kept in `BepInEx/config/LoadTimeProfiler/LogOutput/`, separate from timing reports.
+- Added `LogOutputBackupEnabled` under `[General]` and in ConfigManager. It defaults to `true` and works independently of profiling and log filtering. Turn it off to stop new backups on the next launch and keep existing files.
+- Backups are skipped on dedicated servers, when BepInEx disk logging is disabled, or when `AppendLog = true`. Older backups are removed only after a new copy succeeds.
+
 ## 1.3.4
 
 - Simplified loading reports. Each startup or world entry shows its total in seconds, the longest stages and their share of the wait. Reconnects and failed attempts keep separate entries.

@@ -52,6 +52,7 @@ param(
     [switch]$EnableConfigAutoReload,
     [switch]$DedicatedRuntime,
     [switch]$DisableLogFiltering,
+    [switch]$DisableLogOutputBackup,
     [switch]$ShutUpConflictFixture
 )
 
@@ -223,14 +224,22 @@ DumpAssemblies = false
 LoadDumpedAssemblies = false
 '@
 [IO.File]::WriteAllText((Join-Path $config 'BepInEx.cfg'), $bepConfig, $utf8)
+# The patcher must see the previous session before Chainloader opens the new log.
+$previousLog = [IO.File]::Open((Join-Path $bepRoot 'LogOutput.log'), 'CreateNew', 'Write', 'None')
+try {
+    $marker = $utf8.GetBytes('previous smoke session')
+    $previousLog.Write($marker, 0, $marker.Length)
+} finally { $previousLog.Dispose() }
 $startupEnabled = if ($DisableStartupFeatures) { 'false' } else { 'true' }
 $connectionTimeout = if ($DisableStartupFeatures) { '0' } else { '120' }
 $autoReloadEnabled = if ($EnableConfigAutoReload) { 'true' } else { 'false' }
 # Exercise migration of existing files missing the switch on all enabled runs.
 $filterLine = if ($DisableLogFiltering) { 'LogFilteringEnabled = false' } else { '' }
+$backupLine = if ($DisableLogOutputBackup) { 'LogOutputBackupEnabled = false' } else { '' }
 $productConfig = @"
 [General]
 $filterLine
+$backupLine
 ProfilingEnabled = $startupEnabled
 LocalizationCacheEnabled = $startupEnabled
 ConfigWriteCoalescingEnabled = $startupEnabled
@@ -262,6 +271,7 @@ $plan = [ordered]@{
     StartupFeaturesEnabled = !$DisableStartupFeatures
     ConfigAutoReloadEnabled = [bool]$EnableConfigAutoReload
     LogFilteringEnabled = !$DisableLogFiltering
+    LogOutputBackupEnabled = !$DisableLogOutputBackup
     ShutUpConflictFixture = [bool]$ShutUpConflictFixture
     ConflictScope = $(if ($ShutUpConflictFixture) { 'No-op assembly identity fixture, not the original ShutUp mod' } else { 'No conflict fixture' })
     TimeoutSeconds = $TimeoutSeconds
@@ -289,6 +299,7 @@ foreach ($key in @($start.EnvironmentVariables.Keys)) {
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_ROOT'] = $bepRoot
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_STARTUP'] = if ($DisableStartupFeatures) { 'disabled' } else { 'enabled' }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_LOG_FILTER'] = if ($DisableLogFiltering) { 'disabled' } else { 'enabled' }
+$start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_BACKUP'] = if ($DisableLogOutputBackup) { 'disabled' } else { 'enabled' }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_AUTO_RELOAD'] = if ($EnableConfigAutoReload) { 'enabled' } else { 'disabled' }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_DEDICATED'] = if ($DedicatedRuntime) { 'enabled' } else { 'disabled' }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_SHUTUP_FIXTURE'] = if ($ShutUpConflictFixture) { 'enabled' } else { 'disabled' }

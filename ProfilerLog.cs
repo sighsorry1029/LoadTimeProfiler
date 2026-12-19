@@ -1,8 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using BepInEx;
+using BepInEx.Configuration;
 
 namespace LoadTimeProfiler;
 
@@ -14,6 +18,43 @@ internal static class ProfilerLog
 
     internal static string FilePath { get; private set; } = Path.Combine(Paths.ConfigPath, "LoadTimeProfiler", "pending.log");
 
+    internal static void BackupLogOutput()
+    {
+        var previous = new FileInfo(Path.Combine(Paths.BepInExRootPath, "LogOutput.log"));
+        if (!previous.Exists || (previous.Attributes & FileAttributes.ReparsePoint) != 0) return;
+
+        // Chainloader may not have bound these keys yet. Read a private snapshot without saving it.
+        var core = new ConfigFile(Paths.BepInExConfigPath, saveOnInit: false) { SaveOnConfigSet = false };
+        if (!core.Bind("Logging.Disk", "Enabled", true).Value ||
+            core.Bind("Logging.Disk", "AppendLog", false).Value) return;
+
+        // Refuse a live writer and finish the copy before exposing it to retention.
+        using FileStream source = previous.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (source.Length == 0) return;
+        DirectoryInfo parent = Directory.CreateDirectory(Path.Combine(Paths.ConfigPath, "LoadTimeProfiler"));
+        if ((parent.Attributes & FileAttributes.ReparsePoint) != 0) return;
+        DirectoryInfo folder = parent.CreateSubdirectory("LogOutput");
+        if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) return;
+
+        string path = CreateUniqueLogPath(folder.FullName, previous.LastWriteTime, "LogOutput_");
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        FileStream destination = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (destination) source.CopyTo(destination);
+            File.Move(temporary, path);
+        }
+        catch
+        {
+            File.Delete(temporary);
+            throw;
+        }
+
+        const string backupName = @"^LogOutput_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}(?:_[0-9]+)?\.log$";
+        var backups = folder.GetFiles("LogOutput_*.log").Where(file => Regex.IsMatch(file.Name, backupName));
+        RetainNewestLogs(backups, MaximumRetainedLogs);
+    }
+
     internal static void Initialize()
     {
         lock (Lock)
@@ -24,7 +65,7 @@ internal static class ProfilerLog
             try
             {
                 Directory.CreateDirectory(logDirectory);
-                RetainNewestLogs(logDirectory, MaximumRetainedLogs - 1);
+                RetainNewestLogs(new DirectoryInfo(logDirectory).GetFiles("*.log"), MaximumRetainedLogs - 1);
                 FilePath = CreateUniqueLogPath(logDirectory, sessionStarted);
                 FileStream stream = new(FilePath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
                 _writer = new StreamWriter(stream, new UTF8Encoding(false))
@@ -40,9 +81,9 @@ internal static class ProfilerLog
         }
     }
 
-    private static string CreateUniqueLogPath(string directory, DateTime timestamp)
+    private static string CreateUniqueLogPath(string directory, DateTime timestamp, string prefix = "")
     {
-        string baseName = timestamp.ToString("yyyy-MM-dd_HH-mm-ss");
+        string baseName = prefix + timestamp.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
         string path = Path.Combine(directory, baseName + ".log");
         for (int suffix = 2; File.Exists(path); suffix++)
         {
@@ -52,10 +93,9 @@ internal static class ProfilerLog
         return path;
     }
 
-    private static void RetainNewestLogs(string directory, int maximumExistingLogs)
+    private static void RetainNewestLogs(IEnumerable<FileInfo> files, int maximumExistingLogs)
     {
-        FileInfo[] logs = new DirectoryInfo(directory)
-            .GetFiles("*.log", SearchOption.TopDirectoryOnly)
+        FileInfo[] logs = files
             .OrderBy(file => file.LastWriteTimeUtc)
             .ThenBy(file => file.Name, StringComparer.Ordinal)
             .ToArray();
