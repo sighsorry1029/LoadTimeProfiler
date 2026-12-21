@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.6
+
+- Added `Plugin Update` timings during world loading and `AssetBundle.LoadAsset` timings and call counts for synchronous asset loads. Asset time can be part of a plugin's total, so avoid adding the two together.
+- Dedicated server reports now show the first three frames after the server becomes ready, including the longest interval. This can reveal stalls that occur after the `Server Startup` timer stops.
+- Update and asset timing hooks run only during measurement. Reports include the time spent installing and removing them.
+- Updated the PowerShell report reader to export the new measurements while retaining support for older logs.
+
 ## 1.3.5
 
 - Clients and local hosts now back up the previous `LogOutput.log` before BepInEx overwrites it at launch. The latest 20 backups are kept in `BepInEx/config/LoadTimeProfiler/LogOutput/`, separate from timing reports.

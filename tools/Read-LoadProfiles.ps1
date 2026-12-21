@@ -47,7 +47,8 @@ function Get-Milliseconds($fields, [string]$name) {
     if ($null -ne $value) { return [math]::Round($value * 1000, 3) }
 }
 
-$rankings = 'Plugin initialization','Plugin Start','Mod callbacks'
+$rankings = 'Plugin initialization','Plugin Start','Mod callbacks','Plugin Update','AssetBundle.LoadAsset',
+    'After ready Plugin Update','After ready AssetBundle.LoadAsset'
 $duration = '(?<below><)?(?<time>[0-9]+(?:\.[0-9]+)?)\s+s'
 $title = "^\s*(?<profile>Start to Lobby|Lobby to World|Server Startup)\s+$duration\s+(?<role>\S+)(?:\s+(?<status>\S+))?\s*$"
 foreach ($file in Get-ChildItem -Path $Path -File) {
@@ -85,6 +86,20 @@ foreach ($file in Get-ChildItem -Path $Path -File) {
             continue
         }
         if (!$format) { continue }
+        if ($text -match "^Update and asset hook setup and removal: $duration$" -and $sessions[$key]['summary']) {
+            $field = if ($Matches['below']) { 'HookSetupBelowSeconds' } else { 'HookSetupSeconds' }
+            $sessions[$key]['summary'][$field] = [double]$Matches.time
+            continue
+        }
+        if ($text -match '^After server ready \((\d+) frames\): (<)?(\d+\.\d+) s\s+longest interval (<)?(\d+\.\d+) s$' -and $sessions[$key]['summary']) {
+            $summary = $sessions[$key]['summary']
+            $summary['ReadyFrames'] = [int]$Matches[1]
+            $field = if ($Matches[2]) { 'AfterReadyBelowSeconds' } else { 'AfterReadySeconds' }
+            $summary[$field] = [double]$Matches[3]
+            $field = if ($Matches[4]) { 'LongestIntervalBelowSeconds' } else { 'LongestIntervalSeconds' }
+            $summary[$field] = [double]$Matches[5]
+            continue
+        }
         if ($text -match '^\[([^\]]+)\]$') {
             $kind = $Matches[1]
             $columns = $null
@@ -97,15 +112,23 @@ foreach ($file in Get-ChildItem -Path $Path -File) {
             $share = if ($kind -eq 'Stages') { '(?<shareBelow><)?(?<share>[0-9]+)%\s+' } else { '' }
             if ($text -match "^\s*$duration\s+$share(?<name>.+?)\s*$") {
                 $seconds = [double]::Parse($Matches.time, [Globalization.CultureInfo]::InvariantCulture)
+                $fields = $Matches
+                $name = $fields.name
+                $calls = $null
+                if ($kind -like '*AssetBundle.LoadAsset' -and $name -match '^(.+) \((\d+) calls?\)$') {
+                    $name = $Matches[1]
+                    $calls = [long]$Matches[2]
+                }
                 [pscustomobject][ordered]@{
                     File = $file.FullName
                     Session = $key
                     Group = $kind
-                    Seconds = if (!$Matches['below']) { $seconds } else { $null }
-                    BelowSeconds = if ($Matches['below']) { $seconds } else { $null }
-                    SharePercent = if ($Matches.ContainsKey('share') -and !$Matches['shareBelow']) { [int]$Matches.share } else { $null }
-                    ShareBelowPercent = if ($Matches['shareBelow']) { [int]$Matches.share } else { $null }
-                    Name = $Matches.name
+                    Seconds = if (!$fields['below']) { $seconds } else { $null }
+                    BelowSeconds = if ($fields['below']) { $seconds } else { $null }
+                    SharePercent = if ($fields.ContainsKey('share') -and !$fields['shareBelow']) { [int]$fields.share } else { $null }
+                    ShareBelowPercent = if ($fields['shareBelow']) { [int]$fields.share } else { $null }
+                    Name = $name
+                    Calls = $calls
                 }
             }
             continue
@@ -175,6 +198,13 @@ foreach ($file in Get-ChildItem -Path $Path -File) {
             TotalSeconds = if ($format -eq 2) { $s['totalSeconds'] } else { $total / 1000 }
             TotalBelowSeconds = $s['totalBelowSeconds']
             TotalMs = $total
+            HookSetupSeconds = $s['HookSetupSeconds']
+            HookSetupBelowSeconds = $s['HookSetupBelowSeconds']
+            ReadyFrames = $s['ReadyFrames']
+            AfterReadySeconds = $s['AfterReadySeconds']
+            AfterReadyBelowSeconds = $s['AfterReadyBelowSeconds']
+            LongestIntervalSeconds = $s['LongestIntervalSeconds']
+            LongestIntervalBelowSeconds = $s['LongestIntervalBelowSeconds']
             ReadyMs = Get-Milliseconds $data['observation'] 'ready'
             Observation = $data['observation']['status']
             MaxFrameMs = Get-Milliseconds $data['observation'] 'maxFrame'

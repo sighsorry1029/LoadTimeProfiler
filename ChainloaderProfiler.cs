@@ -13,9 +13,11 @@ internal static class ChainloaderProfiler
     private static readonly object Lock = new();
     private static readonly Dictionary<string, (string Name, double Ms)> Initializations = new(StringComparer.Ordinal);
     private static bool _chainloaderActive;
+    [ThreadStatic] internal static PluginInitializationState? CurrentPlugin;
 
     internal static void ResetSession()
     {
+        CurrentPlugin = null;
         lock (Lock)
         {
             Initializations.Clear();
@@ -40,6 +42,7 @@ internal static class ChainloaderProfiler
 
     internal static void EndChainloader()
     {
+        CurrentPlugin = null;
         lock (Lock)
         {
             _chainloaderActive = false;
@@ -67,7 +70,7 @@ internal static class ChainloaderProfiler
             .GetCustomAttributes(typeof(BepInPlugin), inherit: false)
             .OfType<BepInPlugin>()
             .FirstOrDefault();
-        return new PluginInitializationState(
+        return CurrentPlugin = new PluginInitializationState(
             metadata?.GUID ?? componentType.FullName ?? componentType.Name,
             metadata?.Name ?? componentType.Name,
             Stopwatch.GetTimestamp());
@@ -81,6 +84,7 @@ internal static class ChainloaderProfiler
         }
 
         state.Completed = true;
+        if (CurrentPlugin == state) CurrentPlugin = state.Parent;
         double elapsed = (Stopwatch.GetTimestamp() - state.StartTimestamp) * 1000d / Stopwatch.Frequency;
         lock (Lock)
         {
@@ -113,6 +117,7 @@ internal static class ChainloaderProfiler
         internal string DisplayName { get; }
         internal long StartTimestamp { get; }
         internal bool Completed { get; set; }
+        internal PluginInitializationState? Parent { get; } = CurrentPlugin;
     }
 }
 

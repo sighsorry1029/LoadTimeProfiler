@@ -91,6 +91,7 @@
     <Compile Include="RuntimeEntrypoint.cs" />
     <Compile Include="RuntimeHookInstaller.cs" />
     <Compile Include="ChainloaderProfiler.cs" />
+    <Compile Include="LoadingWorkProfiler.cs" />
     <Compile Include="LifecyclePatches.cs" />
     <Compile Include="DeepLobbyAttributionProfiler.cs" />
     <Compile Include="StartupAcceleration.cs" />

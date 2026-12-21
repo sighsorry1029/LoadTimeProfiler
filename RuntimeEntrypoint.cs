@@ -44,6 +44,8 @@ public static class RuntimeEntrypoint
 
             if (LoadTimeProfilerPatcher.ProfilingEnabled)
             {
+                if (RuntimeHookInstaller.StartupCompletionHookInstalled)
+                    LoadingWorkProfiler.Begin(ProfileSession.Startup);
                 ChainloaderProfiler.BeginChainloader();
             }
 
@@ -51,6 +53,7 @@ public static class RuntimeEntrypoint
         }
         catch (Exception ex)
         {
+            LoadingWorkProfiler.For(ProfileSession.Startup)?.Stop();
             try
             {
                 StartupAcceleration.EndChainloader();
@@ -126,6 +129,9 @@ public static class RuntimeEntrypoint
         }
 
         ChainloaderCompleted = true;
+        if (LoadingWorkProfiler.For(ProfileSession.Startup) is { } work &&
+            !RuntimeHookInstaller.IsStartupCompletionHookActive())
+            work.Stop();
         if (LoadTimeProfilerPatcher.TimeoutProtectionEnabled)
         {
             try

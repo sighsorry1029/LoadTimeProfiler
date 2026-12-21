@@ -17,14 +17,17 @@ Find out which mods take the most time to start and where the wait happens when 
 Each numbered section starts with the elapsed time in seconds and your role. Reconnecting adds another section to the same file. The file can be empty until the first measurement finishes.
 
 - **Stages** shows the five longest stretches of loading and their share of the total. Other includes the remaining time. A stage can include waiting.
-- **Plugin initialization** shows time spent creating plugins, including Awake and OnEnable. **Mod callbacks** shows measured callbacks on ObjectDB.Awake and ZNetScene.Awake. Each list shows up to ten mods with at least 0.10 seconds of measured time. Empty lists are omitted.
-- Mod timings overlap stages. Adding them to the stage totals would count some time twice.
+- **Plugin initialization** covers plugin creation, including Awake and OnEnable. **Mod callbacks** covers selected Harmony callbacks on ObjectDB.Awake and ZNetScene.Awake.
+- **Plugin Update** shows work done by BepInEx plugins during world loading. **AssetBundle.LoadAsset** shows synchronous load time and call counts. Loads outside a measured plugin scope appear as `(unattributed)`.
+- **After server ready** shows the next three frames separately. On an existing world, a plugin can stall the server after the startup timer ends.
+
+Each ranking shows up to ten entries of at least 0.10 seconds each. An asset load can already be included in a plugin's time. Adding the rankings to each other or to the stages would double count work.
 
 ## Settings
 
 Edit `BepInEx/config/sighsorry.LoadTimeProfiler.cfg`. Changes under `[General]` take effect after restarting the game or server.
 
-- **Profiling.** Leave `ProfilingEnabled = true` to measure startup, world entry, plugin initialization and selected Harmony callbacks. Timing hooks can add loading time. Set it to `false` to stop profiling while keeping the other features available.
+- **Profiling.** Leave `ProfilingEnabled = true` to measure startup and world entry. Update and asset timing hooks are temporary. Set it to `false` to stop profiling while keeping the other features available.
 - **Reports.** Each process writes one text log. The optional PowerShell reader exports totals, stages and mod rankings to CSV. Debug and Release both write the same compact report.
 - **BepInEx log backups.** On launch, clients and local hosts save the previous `LogOutput.log` in `BepInEx/config/LoadTimeProfiler/LogOutput/`. The last 20 backups are kept separately from timing reports. Set `LogOutputBackupEnabled = false` to stop new backups. Backups require BepInEx disk logging with `AppendLog = false`.
 - **Startup.** Translation caching and batching of automatic config writes are on by default.

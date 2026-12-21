@@ -181,8 +181,11 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 startupReport.Contains("[Stages]") && startupReport.Contains("[plugin]") == false &&
                 startupReport.Contains("[pluginVersion]") == false && startupReport.Contains("[work]") == false);
             CheckOriginalGameCsvAndTimeout();
+            CheckLoadingWork(product, (SmokePluginA)fixtureA.Instance);
         }
         else Record("disabled profiling creates no text or JSON report", NoReports());
+        Record("temporary timing hooks absent outside loading",
+            !Harmony.HasAnyPatches("sighsorry.LoadTimeProfiler.loading-work"));
 
         CheckGroups("initial", 3, 15);
         yield return CheckUnity("initial");
@@ -981,6 +984,45 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             (groups.HasValue ? GroupsText(groups.Value) : PassThrough ? "pass-through" : "unmapped pass-through"), passed);
     }
 
+    private void CheckLoadingWork(Assembly product, SmokePluginA fixture)
+    {
+        const string owner = "sighsorry.LoadTimeProfiler.loading-work";
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Static;
+        Type timeline = product.GetType("LoadTimeProfiler.TimelineProfiler", true);
+        Type work = product.GetType("LoadTimeProfiler.LoadingWorkProfiler", true);
+        var update = AccessTools.DeclaredMethod(typeof(SmokePluginA), "Update");
+        var asset = AccessTools.DeclaredMethod(AccessTools.TypeByName("UnityEngine.AssetBundle"),
+            "LoadAsset", new[] { typeof(string), typeof(Type) });
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            timeline.GetMethod("BeginConnection", flags).Invoke(null, new object[] { "fixture", false });
+            try
+            {
+                work.GetMethod("BeginUpdates", flags).Invoke(null, null);
+                Record("temporary Update and LoadAsset hooks installed on attempt " + attempt,
+                    Harmony.GetPatchInfo(update).Owners.Contains(owner) && Harmony.GetPatchInfo(asset).Owners.Contains(owner));
+                if (attempt == 0)
+                {
+                    fixture.ThrowOnce = new InvalidOperationException("timing fixture");
+                    Exception expected = fixture.ThrowOnce;
+                    Exception caught = null;
+                    try { update.Invoke(fixture, null); }
+                    catch (TargetInvocationException ex) { caught = ex.InnerException; }
+                    Record("timed Update preserves original exception", ReferenceEquals(caught, expected));
+                }
+            }
+            finally
+            {
+                timeline.GetMethod("CancelConnection", flags).Invoke(null, new object[] { "cancelled fixture" });
+            }
+            string text = ReadSharedText(reportPath);
+            string last = text.Substring(text.LastIndexOf("[Connection #", StringComparison.Ordinal));
+            Record("cancelled sessions release timing hooks and isolate totals " + attempt,
+                !Harmony.HasAnyPatches(owner) && last.Contains("[Plugin Update]") == (attempt == 0) &&
+                (attempt != 0 || last.Contains(SmokePluginA.FriendlyName)));
+        }
+    }
+
     private void CheckOriginalGameCsvAndTimeout()
     {
         // Use a separate native TextAsset and an uninitialized localization object:
@@ -1255,6 +1297,15 @@ public sealed class SmokePluginA : BaseUnityPlugin
     public ConfigFile TestConfig { get { return Config; } }
     public ConfigEntry<int> ConstructorValue { get; private set; }
     public ConfigEntry<int> AwakeValue { get; private set; }
+    internal Exception ThrowOnce;
+    private void Update()
+    {
+        if (ThrowOnce == null) return;
+        var exception = ThrowOnce;
+        ThrowOnce = null;
+        Thread.Sleep(120);
+        throw exception;
+    }
     public SmokePluginA()
     {
         SmokeEarlyLogs.Emit(Logger, "A_ctor");

@@ -67,6 +67,7 @@ internal static class TimelineProfiler
             Connection.Begin(now);
             Connection.AddMilestone(label, now);
         }
+        LoadingWorkProfiler.Begin(ProfileSession.Connection);
         return true;
     }
 
@@ -214,6 +215,14 @@ internal static class TimelineProfiler
             snapshot = state.Complete(now, result);
         }
 
+        if (snapshot.Work != null)
+        {
+            if (snapshot.Role == "dedicated" && result == "completed" &&
+                snapshot.Work.ObserveReady(() => WriteReportSafely(snapshot)))
+                return;
+            snapshot.Work.Stop();
+        }
+
         if (deferReport &&
             TryDeferReport(snapshot))
         {
@@ -318,6 +327,7 @@ internal static class TimelineProfiler
                 DeepLobbyAttributionProfiler.AppendReport(rows);
         }
 
+        snapshot.Work?.AppendReport(rows);
         rows.Write();
         LoadTimeProfilerPatcher.LogInfo($"{snapshot.Name} profile {snapshot.Result}: {time}. See {ProfilerLog.FilePath}.");
     }
@@ -526,6 +536,7 @@ internal static class TimelineProfiler
         {
             Session = session;
             Role = CaptureRole(session);
+            Work = LoadingWorkProfiler.For(session);
             Name = name;
             Result = result;
             TotalMilliseconds = totalMilliseconds;
@@ -537,6 +548,7 @@ internal static class TimelineProfiler
 
         internal ProfileSession Session { get; }
         internal string Name { get; }
+        internal LoadingWorkProfiler? Work { get; }
         // Reports can be deferred until after logout or a new connection.
         private static string CaptureRole(ProfileSession session)
         {

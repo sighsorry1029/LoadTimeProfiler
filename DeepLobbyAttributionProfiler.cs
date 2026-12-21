@@ -157,6 +157,19 @@ internal static class DeepLobbyAttributionProfiler
         }
     }
 
+    internal static bool TryGetCurrentPlugin(out string key, out string name)
+    {
+        if (_activeCallbacks is { Count: > 0 })
+        {
+            var identity = _activeCallbacks.Peek().Identity;
+            key = identity.Key;
+            name = identity.DisplayName;
+            return true;
+        }
+        key = name = "";
+        return false;
+    }
+
     internal static void AppendReport(ProfileRows rows)
     {
         (string Name, double Ms)[] plugins;

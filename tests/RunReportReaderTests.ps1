@@ -122,8 +122,25 @@ try {
     if ($stage.SharePercent -ne 36 -or $rank.Seconds -ne 0.1 -or $rank.Session -ne 'Connection/2') {
         throw 'Headerless stage or ranking parsing failed.'
     }
-    [IO.File]::WriteAllLines($standard, @('[Startup #1]','Server Startup    15.33 s    dedicated'))
+    [IO.File]::WriteAllLines($standard, @(
+        '[Startup #1]','Server Startup    15.33 s    dedicated',
+        'Update and asset hook setup and removal: <0.01 s',
+        'After server ready (3 frames): 6.92 s    longest interval 6.84 s',
+        '[Plugin Update]','  0.12 s   Example Mod',
+        '[AssetBundle.LoadAsset]','  0.11 s   Example Mod (2 calls)',
+        '[After ready Plugin Update]','  6.80 s   Example Mod',
+        '[After ready AssetBundle.LoadAsset]','  6.57 s   Example Mod (133 calls)'
+    ))
+    $timings = @(& $reader $standard -Section rankings)
+    if ($timings.Count -ne 4 -or $timings[3].Group -ne 'After ready AssetBundle.LoadAsset' -or
+        $timings[3].Seconds -ne 6.57 -or $timings[3].Calls -ne 133 -or $timings[3].Name -ne 'Example Mod' -or
+        $null -ne $timings[2].Calls) { throw 'Update and synchronous asset rankings failed.' }
     $runs = @(& $reader @($standard,$debugLog,$second))
+    if ($null -ne $runs[0].HookSetupSeconds -or $runs[0].HookSetupBelowSeconds -ne 0.01 -or
+        $runs[0].ReadyFrames -ne 3 -or $runs[0].AfterReadySeconds -ne 6.92 -or
+        $runs[0].LongestIntervalSeconds -ne 6.84 -or $null -ne $runs[1].ReadyFrames) {
+        throw 'Post-ready observation did not stay separate from startup and other sessions.'
+    }
     if ($runs.Count -ne 3 -or $runs[0].Role -ne 'dedicated' -or $runs[0].TotalSeconds -ne 15.33 -or
         $runs[1].Build -ne 'Detailed' -or $runs[2].TotalMs -ne 111.1) { throw 'Mixed headerless and old logs failed.' }
     'Report reader tests passed.'
