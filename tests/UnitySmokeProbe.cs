@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using BepInEx;
 using BepInEx.Bootstrap;
@@ -120,11 +121,12 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         configAutoReloadEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_AUTO_RELOAD") == "enabled";
         logFilteringEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_LOG_FILTER") == "enabled";
         logOutputBackupEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_BACKUP") == "enabled";
-        string backups = Path.Combine(Paths.ConfigPath, "LoadTimeProfiler", "LogOutput");
-        string[] saved = Directory.Exists(backups) ? Directory.GetFiles(backups, "*.log") : Array.Empty<string>();
-        Record("preloader: only opted-in clients archive the previous session before the log resets",
-            dedicated || !logOutputBackupEnabled ? saved.Length == 0 :
-            saved.Length == 1 && File.ReadAllText(saved[0]) == "previous smoke session");
+        string[] saved = Directory.GetFiles(Paths.BepInExRootPath, "LogOutput_LTP_*.log", SearchOption.TopDirectoryOnly);
+        Record("preloader: local backup setting controls the previous session archive in the BepInEx root",
+            !logOutputBackupEnabled ? saved.Length == 0 :
+            saved.Length == 1 && Regex.IsMatch(Path.GetFileName(saved[0]),
+                @"^LogOutput_LTP_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$") &&
+            File.ReadAllText(saved[0]) == "previous smoke session");
         results.Add("LOG_FILTERING=" + logFilteringEnabled);
         shutUpConflictFixture = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_SHUTUP_FIXTURE") == "enabled";
         results.Add("STARTUP_FEATURES=" + (startupFeaturesEnabled ? "enabled" : "disabled"));
@@ -292,12 +294,42 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         Record("one public preloader patcher entry point", entries == 1);
         string text = File.ReadAllText(configPath);
         HashSet<string> sections = new HashSet<string>(StringComparer.Ordinal);
+        string section = "";
+        string previousLine = "";
+        Dictionary<string, string> descriptions = new Dictionary<string, string>(StringComparer.Ordinal);
+        int groupHeaders = 0;
+        StringBuilder groupHelp = new StringBuilder();
         foreach (string raw in text.Split('\n'))
         {
             string line = raw.Trim();
             if (line.StartsWith("[", StringComparison.Ordinal) && line.EndsWith("]", StringComparison.Ordinal))
-                sections.Add(line.Substring(1, line.Length - 2));
+            {
+                section = line.Substring(1, line.Length - 2);
+                sections.Add(section);
+            }
+            else if (section == "General" && previousLine.StartsWith("# ", StringComparison.Ordinal) &&
+                     !line.StartsWith("#", StringComparison.Ordinal))
+            {
+                int equals = line.IndexOf('=');
+                if (equals > 0) descriptions[line.Substring(0, equals).Trim()] = previousLine;
+            }
+            else if (section == "Logging.Mods" && line.StartsWith("#", StringComparison.Ordinal) &&
+                     !line.StartsWith("# Mod:", StringComparison.Ordinal))
+            {
+                if (line.StartsWith("# Available log groups", StringComparison.Ordinal)) groupHeaders++;
+                groupHelp.AppendLine(line);
+            }
+            previousLine = line;
         }
+        string backupHelp;
+        Record("startup adds missing descriptions for all seven General settings and explains local backup retention",
+            descriptions.Count == 7 && descriptions.TryGetValue("LogOutputBackupEnabled", out backupHelp) &&
+            backupHelp.Contains("20") && backupHelp.Contains("LogOutput.log") && backupHelp.Contains("BepInEx/") &&
+            backupHelp.Contains("client") && backupHelp.Contains("server"));
+        string help = groupHelp.ToString();
+        Record("startup documents all log groups and None once in Logging.Mods",
+            groupHeaders == 1 && help.Contains("Errors") && help.Contains("Warnings") &&
+            help.Contains("Information") && help.Contains("Debug") && help.Contains("None"));
         Record("GUID cfg uses exactly General and Logging.Mods with the current startup keys",
             sections.SetEquals(new[] { "General", "Logging.Mods" }) &&
             ReadConfigValue(text, "General", "LogFilteringEnabled") == (logFilteringEnabled ? "true" : "false") &&
@@ -388,7 +420,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         if (!schema) yield break;
         object backup = settings["General.LogOutputBackupEnabled"];
         EntrySet(backup, !logOutputBackupEnabled);
-        Record("manager: the client backup toggle saves the next launch preference",
+        Record("manager: the local backup toggle saves the next launch preference",
             Equals(EntryGet(backup), !logOutputBackupEnabled) &&
             ReadConfigValue(File.ReadAllText(configPath), "General", "LogOutputBackupEnabled") ==
                 (logOutputBackupEnabled ? "false" : "true"));
@@ -932,7 +964,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         {
             string text = ReadSharedText(file);
             if (!text.Contains("[Startup #1]") || !text.Contains("[Stages]") ||
-                !System.Text.RegularExpressions.Regex.IsMatch(text, @"(?im)^Start to Lobby[ \t]+[0-9]+\.[0-9]+ s[ \t]+client\b"))
+                !Regex.IsMatch(text, @"(?im)^Start to Lobby[ \t]+[0-9]+\.[0-9]+ s[ \t]+client\b"))
                 continue;
             reportPath = file;
             startupReport = text;

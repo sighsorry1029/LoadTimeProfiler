@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.7
+
+- LoadTimeProfiler now keeps up to 20 previous logs beside `BepInEx/LogOutput.log` as `LogOutput_LTP_yyyy-MM-dd_HH-mm-ss.log`. Backups in the old folder stay there. Only files matching the new backup naming pattern count toward the limit.
+- Dedicated servers now back up logs by default. Each client, host, and server uses its own `LogOutputBackupEnabled` setting. Set it to `false` before the next launch to stop new backups.
+- The top of `[Logging.Mods]` now explains all four log groups, the `Errors, Warnings` default, and how to enable every group or silence a mod with `None`.
+- On startup, LoadTimeProfiler fills in missing `[General]` settings and descriptions in existing config files while preserving saved values, per-mod rules, and user comments.
+
 ## 1.3.6
 
 - Added `Plugin Update` timings during world loading and `AssetBundle.LoadAsset` timings and call counts for synchronous asset loads. Asset time can be part of a plugin's total, so avoid adding the two together.

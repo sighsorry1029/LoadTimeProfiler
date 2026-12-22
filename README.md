@@ -29,13 +29,13 @@ Edit `BepInEx/config/sighsorry.LoadTimeProfiler.cfg`. Changes under `[General]` 
 
 - **Profiling.** Leave `ProfilingEnabled = true` to measure startup and world entry. Update and asset timing hooks are temporary. Set it to `false` to stop profiling while keeping the other features available.
 - **Reports.** Each process writes one text log. The optional PowerShell reader exports totals, stages and mod rankings to CSV. Debug and Release both write the same compact report.
-- **BepInEx log backups.** On launch, clients and local hosts save the previous `LogOutput.log` in `BepInEx/config/LoadTimeProfiler/LogOutput/`. The last 20 backups are kept separately from timing reports. Set `LogOutputBackupEnabled = false` to stop new backups. Backups require BepInEx disk logging with `AppendLog = false`.
+- **BepInEx log backups.** On startup, each client, host, or dedicated server keeps up to 20 previous logs named `LogOutput_LTP_yyyy-MM-dd_HH-mm-ss.log` beside `BepInEx/LogOutput.log`. Set `LogOutputBackupEnabled = false` locally to stop new backups and keep existing ones. Backups require BepInEx disk logging with `AppendLog = false`.
 - **Startup.** Translation caching and batching of automatic config writes are on by default.
 - **Connection timeouts.** `TimeoutProtectionSeconds` sets a local minimum of 120 seconds by default for supported connections and mod send queues. Set it to `0` to disable it. Configure each endpoint where you want protection.
 - **Server config edits.** Set `ConfigAutoReloadEnabled = true` and restart once. After that, saving another mod's registered BepInEx cfg file reloads its values locally. Each mod determines which changes take effect during play.
 - **Mod logging.** Set `LogFilteringEnabled = false` and restart to leave logging to BepInEx and other installed mods. This skips the filter patches, automatic listing and per-mod checkboxes. Saved rules remain available when you turn filtering back on.
 
-With filtering enabled (the default), clients and dedicated servers list loaded plugins under `[Logging.Mods]`, sorted by GUID. Each `# Mod:` comment shows the display name. Existing rules stay in the file even if a plugin is absent. New plugins allow `Errors, Warnings` by default.
+With filtering enabled (the default), clients and dedicated servers list loaded plugins under `[Logging.Mods]`, sorted by GUID. The section starts with a guide to all four groups. Each `# Mod:` comment shows the display name. Existing rules stay in the file even if a plugin is absent. New plugins allow `Errors, Warnings` by default.
 
 To troubleshoot a mod, edit its line and save. For example, replace the sample GUID below with the exact GUID already in your file.
 

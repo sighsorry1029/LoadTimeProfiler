@@ -293,7 +293,7 @@ internal sealed class ModConfiguration : IDisposable
         }
     }
 
-    private static string EditSetting(string text, string section, string key, string value, bool onlyIfMissing = false)
+    private static string EditSetting(string text, string section, string key, string value)
     {
         string activeSection = string.Empty;
         int insertAt = -1;
@@ -307,14 +307,18 @@ internal sealed class ModConfiguration : IDisposable
             {
                 // A malformed header ends the previous section in both reading and editing.
                 activeSection = line.EndsWith("]", StringComparison.Ordinal) ? line.Substring(1, line.Length - 2) : string.Empty;
-                if (activeSection == section) insertAt = next;
+                if (activeSection == section)
+                {
+                    insertAt = section == "Logging.Mods" ? LogGroupHelpEnd(text, next) : next;
+                    if (insertAt > next && insertAt < text.Length && (text[insertAt] == '\r' || text[insertAt] == '\n'))
+                        GetLineEnd(text, insertAt, out insertAt);
+                }
             }
             else if (activeSection == section && line.Length > 0 && line[0] != '#' && line[0] != ';')
             {
                 int separator = raw.IndexOf('=');
                 if (separator >= 0 && string.Equals(raw.Substring(0, separator).Trim(), key, StringComparison.Ordinal))
                 {
-                    if (onlyIfMissing) return text;
                     int first = separator + 1, last = raw.Length;
                     while (first < last && char.IsWhiteSpace(raw[first])) first++;
                     while (last > first && char.IsWhiteSpace(raw[last - 1])) last--;
@@ -342,11 +346,166 @@ internal sealed class ModConfiguration : IDisposable
     {
         SaveEdit(text =>
         {
-            text = EditSetting(text, "General", "LogOutputBackupEnabled", "true", onlyIfMissing: true);
-            text = EditSetting(text, "General", "LogFilteringEnabled", "true", onlyIfMissing: true);
+            ModSettings current = text == _loadedText ? Snapshot : Parse(text, _loadedText == null ? null : Snapshot, out _);
+            text = CompleteSettings(text, current);
             return StartupSettings.LogFilteringEnabled && mods != null && mods.Count != 0
                 ? PopulateMods(text, mods) : text;
         });
+    }
+
+    private static string CompleteSettings(string text, ModSettings settings)
+    {
+        string newline = Newline(text);
+        string Flag(bool value) => value ? "true" : "false";
+        var missing = new Dictionary<string, (string Value, string Help)>(StringComparer.Ordinal)
+        {
+            ["ProfilingEnabled"] = (Flag(settings.ProfilingEnabled),
+                "# Show loading times in seconds, the longest stages and the slowest measured mods."),
+            ["LocalizationCacheEnabled"] = (Flag(settings.LocalizationCacheEnabled),
+                "# Cache supported translations during startup."),
+            ["ConfigWriteCoalescingEnabled"] = (Flag(settings.ConfigWriteCoalescingEnabled),
+                "# Batch automatic BepInEx config writes during startup. Explicit saves still run immediately."),
+            ["ConfigAutoReloadEnabled"] = (Flag(settings.ConfigAutoReloadEnabled),
+                "# Reload other mods' BepInEx cfg files after local file edits. Restart required."),
+            ["LogFilteringEnabled"] = (Flag(settings.LogFilteringEnabled),
+                "# Filter plugin logs and list loaded plugins under [Logging.Mods]. Restart required."),
+            ["LogOutputBackupEnabled"] = (Flag(settings.LogOutputBackupEnabled),
+                "# Keep the last 20 backups of LogOutput.log in BepInEx/ on this client or server. Changes apply on the next launch."),
+            ["TimeoutProtectionSeconds"] = (settings.TimeoutProtectionSeconds.ToString("R", CultureInfo.InvariantCulture),
+                "# Set to 0 to disable the timeout floor. Longer original timeouts are retained.")
+        };
+
+        var output = new StringBuilder(text.Length);
+        var comments = new HashSet<string>(StringComparer.Ordinal);
+        bool general = false, hasLoggingSection = false;
+        int insertAt = -1;
+        for (int start = 0; start < text.Length;)
+        {
+            int end = GetLineEnd(text, start, out int next);
+            string line = text.Substring(start, end - start).Trim();
+            if (start == 0) line = line.TrimStart('\uFEFF').TrimStart();
+            if (line.StartsWith("[", StringComparison.Ordinal))
+            {
+                general = line == "[General]";
+                output.Append(text, start, next - start);
+                if (general && insertAt < 0)
+                    insertAt = output.Length;
+                if (!hasLoggingSection && line == "[Logging.Mods]")
+                {
+                    hasLoggingSection = true;
+                    next = AddLogGroupHelp(output, text, next, newline);
+                }
+            }
+            else if (general && (line.StartsWith("#", StringComparison.Ordinal) || line.StartsWith(";", StringComparison.Ordinal)))
+            {
+                // Only supersede the exact path notice generated by older builds.
+                if (line == "# Clients and local hosts keep the last 20 LogOutput.log backups in BepInEx/config/LoadTimeProfiler/LogOutput/.")
+                {
+                    int following = GetLineEnd(text, next, out int after);
+                    if (text.Substring(next, following - next) == "# Takes effect on the next launch. Turning this off keeps existing backups.")
+                        next = after;
+                }
+                else
+                {
+                    comments.Add(line);
+                    output.Append(text, start, next - start);
+                }
+                start = next;
+                continue;
+            }
+            else
+            {
+                int equals = general ? line.IndexOf('=') : -1;
+                if (equals > 0)
+                {
+                    string key = line.Substring(0, equals).Trim();
+                    if (missing.TryGetValue(key, out var entry))
+                    {
+                        if (!comments.Contains(entry.Help) && !comments.Any(c => c.StartsWith("## ", StringComparison.Ordinal)))
+                            output.Append(entry.Help).Append(newline);
+                        missing.Remove(key);
+                    }
+                }
+                output.Append(text, start, next - start);
+            }
+            comments.Clear();
+            start = next;
+        }
+
+        if (missing.Count > 0)
+        {
+            if (insertAt < 0)
+            {
+                if (output.Length > 0) output.Append(newline);
+                output.Append("[General]").Append(newline);
+                insertAt = output.Length;
+            }
+            var block = new StringBuilder();
+            if (output[insertAt - 1] != '\n' && output[insertAt - 1] != '\r') block.Append(newline);
+            foreach (var pair in missing)
+                block.Append(pair.Value.Help).Append(newline).Append(pair.Key).Append(" = ").Append(pair.Value.Value).Append(newline);
+            output.Insert(insertAt, block.ToString());
+        }
+        if (!hasLoggingSection)
+        {
+            output.Append(newline).Append("[Logging.Mods]").Append(newline);
+            AddLogGroupHelp(output, text, text.Length, newline);
+        }
+        return output.ToString();
+    }
+
+    private static readonly string[] LogGroupHelp =
+    {
+        "# Available log groups",
+        "# Errors = Fatal + Error",
+        "# Warnings = Warning",
+        "# Information = Message + Info",
+        "# Debug = Debug",
+        "# Default: " + LogPolicy.DefaultGroups,
+        "# All groups: " + LogPolicy.EveryGroup,
+        "# Use None alone to silence a mod's default logger.",
+        "# Use the exact plugin GUID and separate groups with commas. Save to apply changes while filtering is active.",
+        "# Unity and separate loggers pass through unchanged."
+    };
+
+    private static readonly string[] PreviousLogGroupHelp =
+    {
+        "# Exact, case-sensitive plugin GUIDs. Unlisted plugins use Errors, Warnings.",
+        "# Groups: Errors (Fatal + Error), Warnings, Information (Message + Info), Debug.",
+        "# Use None to disable a mod's default logger; combine group names with commas.",
+        "# Unity and unattributed/custom loggers pass through unchanged.",
+        "# Loaded plugins are listed at startup. Existing rules are retained."
+    };
+
+    // The UI and startup registration must agree on where the first mod row can go.
+    private static int LogGroupHelpEnd(string text, int start)
+    {
+        int cursor = start;
+        string[]? help = null;
+        while (cursor < text.Length)
+        {
+            int end = GetLineEnd(text, cursor, out int next);
+            string line = text.Substring(cursor, end - cursor).Trim();
+            if (help == null && line.Length > 0)
+            {
+                if (line == LogGroupHelp[0]) help = LogGroupHelp;
+                else if (line == PreviousLogGroupHelp[0]) help = PreviousLogGroupHelp;
+                else return start;
+            }
+            if (help != null && Array.IndexOf(help, line) < 0) break;
+            cursor = next;
+        }
+        return help != null ? cursor : start;
+    }
+
+    private static int AddLogGroupHelp(StringBuilder output, string text, int start, string newline)
+    {
+        int end = LogGroupHelpEnd(text, start);
+        if (output[output.Length - 1] != '\n' && output[output.Length - 1] != '\r') output.Append(newline);
+        output.Append(string.Join(newline, LogGroupHelp)).Append(newline);
+        // A blank line keeps the common instructions out of the first sortable mod row.
+        if (end == text.Length || (text[end] != '\r' && text[end] != '\n')) output.Append(newline);
+        return end;
     }
 
     private static string PopulateMods(string text, Dictionary<string, string> mods)
@@ -363,6 +522,7 @@ internal sealed class ModConfiguration : IDisposable
         var sections = new List<List<(int Start, int End, string Key, string Row)>>();
         List<(int Start, int End, string Key, string Row)>? current = null;
         int insertAt = -1, comments = -1, label = -1;
+        bool endsWithBlank = false;
         for (int start = 0; start < text.Length;)
         {
             int end = GetLineEnd(text, start, out int next);
@@ -376,11 +536,13 @@ internal sealed class ModConfiguration : IDisposable
                     current = new();
                     sections.Add(current);
                     insertAt = next;
+                    endsWithBlank = false;
                 }
             }
             else if (current != null)
             {
                 insertAt = next;
+                endsWithBlank = line.Length == 0;
                 if (line.Length > 0 && (line[0] == '#' || line[0] == ';'))
                 {
                     if (comments < 0) comments = start;
@@ -408,14 +570,6 @@ internal sealed class ModConfiguration : IDisposable
             start = next;
         }
 
-        if (insertAt < 0)
-        {
-            if (text.Length > 0 && !text.EndsWith("\n") && !text.EndsWith("\r")) text += newline;
-            text += "[Logging.Mods]" + newline;
-            insertAt = text.Length;
-            sections.Add(new());
-        }
-
         var output = new StringBuilder(text.Length);
         int cursor = 0;
         foreach (var section in sections)
@@ -438,7 +592,7 @@ internal sealed class ModConfiguration : IDisposable
             if (output.Length > 0 && output[output.Length - 1] != '\n' && output[output.Length - 1] != '\r')
                 output.Append(newline);
             // Separate introductory instructions from the first sortable row.
-            if (section.Count == 0) output.Append(newline);
+            if (section.Count == 0 && !endsWithBlank) output.Append(newline);
             for (int i = section.Count; i < sorted.Length; i++)
                 output.Append(sorted[i].Row).Append(newline);
         }
@@ -610,30 +764,7 @@ internal sealed class ModConfiguration : IDisposable
             writer.WriteLine("# Invalid values keep that setting's current or default value; unknown entries are ignored.");
             writer.WriteLine("# Reload never writes this file; UI edits preserve unrelated lines.");
             writer.WriteLine();
-            writer.WriteLine("[General]");
-            writer.WriteLine("# Show loading times in seconds, the longest stages and the slowest measured mods.");
-            writer.WriteLine("# Disabling timing leaves the other settings in effect.");
-            writer.WriteLine("ProfilingEnabled = true");
-            writer.WriteLine("LocalizationCacheEnabled = true");
-            writer.WriteLine("ConfigWriteCoalescingEnabled = true");
-            writer.WriteLine("# Reload other mods' BepInEx cfg files after local file edits. Restart required.");
-            writer.WriteLine("# Each mod determines whether its changed values take effect during play.");
-            writer.WriteLine("ConfigAutoReloadEnabled = false");
-            writer.WriteLine("# Filter plugin logs and list loaded plugins under [Logging.Mods]. Restart required.");
-            writer.WriteLine("# Turning this off keeps saved rules and lets BepInEx handle logging normally.");
-            writer.WriteLine("LogFilteringEnabled = true");
-            writer.WriteLine("# Clients and local hosts keep the last 20 LogOutput.log backups in BepInEx/config/LoadTimeProfiler/LogOutput/.");
-            writer.WriteLine("# Takes effect on the next launch. Turning this off keeps existing backups.");
-            writer.WriteLine("LogOutputBackupEnabled = true");
-            writer.WriteLine("# Set to 0 to disable the timeout floor. Longer original timeouts are retained.");
-            writer.WriteLine("TimeoutProtectionSeconds = 120");
-            writer.WriteLine();
-            writer.WriteLine("[Logging.Mods]");
-            writer.WriteLine("# Exact, case-sensitive plugin GUIDs. Unlisted plugins use Errors, Warnings.");
-            writer.WriteLine("# Groups: Errors (Fatal + Error), Warnings, Information (Message + Info), Debug.");
-            writer.WriteLine("# Use None to disable a mod's default logger; combine group names with commas.");
-            writer.WriteLine("# Unity and unattributed/custom loggers pass through unchanged.");
-            writer.WriteLine("# Loaded plugins are listed at startup. Existing rules are retained.");
+            writer.Write(CompleteSettings(string.Empty, CreateFallback(unreadable: false)));
         }
         catch (IOException) when (File.Exists(_configPath))
         {

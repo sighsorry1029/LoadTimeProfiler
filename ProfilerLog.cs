@@ -13,6 +13,8 @@ namespace LoadTimeProfiler;
 internal static class ProfilerLog
 {
     private const int MaximumRetainedLogs = 20;
+    private const string BackupPrefix = "LogOutput_LTP_";
+    private const string TimestampFormat = "yyyy-MM-dd_HH-mm-ss";
     private static readonly object Lock = new();
     private static StreamWriter? _writer;
 
@@ -20,7 +22,9 @@ internal static class ProfilerLog
 
     internal static void BackupLogOutput()
     {
-        var previous = new FileInfo(Path.Combine(Paths.BepInExRootPath, "LogOutput.log"));
+        var folder = new DirectoryInfo(Paths.BepInExRootPath);
+        if (!folder.Exists || (folder.Attributes & FileAttributes.ReparsePoint) != 0) return;
+        var previous = new FileInfo(Path.Combine(folder.FullName, "LogOutput.log"));
         if (!previous.Exists || (previous.Attributes & FileAttributes.ReparsePoint) != 0) return;
 
         // Chainloader may not have bound these keys yet. Read a private snapshot without saving it.
@@ -31,12 +35,8 @@ internal static class ProfilerLog
         // Refuse a live writer and finish the copy before exposing it to retention.
         using FileStream source = previous.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
         if (source.Length == 0) return;
-        DirectoryInfo parent = Directory.CreateDirectory(Path.Combine(Paths.ConfigPath, "LoadTimeProfiler"));
-        if ((parent.Attributes & FileAttributes.ReparsePoint) != 0) return;
-        DirectoryInfo folder = parent.CreateSubdirectory("LogOutput");
-        if ((folder.Attributes & FileAttributes.ReparsePoint) != 0) return;
 
-        string path = CreateUniqueLogPath(folder.FullName, previous.LastWriteTime, "LogOutput_");
+        string path = CreateUniqueLogPath(folder.FullName, previous.LastWriteTime, BackupPrefix);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         FileStream destination = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         try
@@ -50,9 +50,18 @@ internal static class ProfilerLog
             throw;
         }
 
-        const string backupName = @"^LogOutput_[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}(?:_[0-9]+)?\.log$";
-        var backups = folder.GetFiles("LogOutput_*.log").Where(file => Regex.IsMatch(file.Name, backupName));
-        RetainNewestLogs(backups, MaximumRetainedLogs);
+        // The BepInEx root is shared. Keep this copy even if the system clock went backwards.
+        var older = folder.GetFiles(BackupPrefix + "*.log").Where(file =>
+            file.FullName != path && (file.Attributes & FileAttributes.ReparsePoint) == 0 && IsBackupName(file.Name));
+        RetainNewestLogs(older, MaximumRetainedLogs - 1);
+    }
+
+    private static bool IsBackupName(string name)
+    {
+        const string pattern = @"\A" + BackupPrefix + @"(.{19})(?:_(?:[2-9]|[1-9][0-9]+))?\.log\z";
+        Match match = Regex.Match(name, pattern);
+        return match.Success && DateTime.TryParseExact(match.Groups[1].Value, TimestampFormat,
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
     }
 
     internal static void Initialize()
@@ -83,7 +92,7 @@ internal static class ProfilerLog
 
     private static string CreateUniqueLogPath(string directory, DateTime timestamp, string prefix = "")
     {
-        string baseName = prefix + timestamp.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
+        string baseName = prefix + timestamp.ToString(TimestampFormat, CultureInfo.InvariantCulture);
         string path = Path.Combine(directory, baseName + ".log");
         for (int suffix = 2; File.Exists(path); suffix++)
         {

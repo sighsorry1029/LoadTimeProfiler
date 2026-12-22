@@ -14,7 +14,7 @@ namespace LoadTimeProfiler;
 public static class LoadTimeProfilerPatcher
 {
     internal const string ModName = "LoadTimeProfiler";
-    internal const string ModVersion = "1.3.6";
+    internal const string ModVersion = "1.3.7";
     internal const string Author = "sighsorry";
     internal const string ModGUID = Author + ".LoadTimeProfiler";
     internal const string ConfigFileName = ModGUID + ".cfg";
@@ -66,7 +66,7 @@ public static class LoadTimeProfilerPatcher
         if (Configuration is ModConfiguration config)
         {
             // Chainloader.Initialize opens the new disk log before BeforeChainloaderStart runs.
-            if (!IsDedicatedServer && config.StartupSettings.LogOutputBackupEnabled)
+            if (config.StartupSettings.LogOutputBackupEnabled)
             {
                 try { ProfilerLog.BackupLogOutput(); }
                 catch (Exception ex) { LogWarning("Could not back up LogOutput.log: " + ex.Message); }
