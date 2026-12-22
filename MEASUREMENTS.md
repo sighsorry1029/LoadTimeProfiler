@@ -21,6 +21,14 @@ Times use seconds. Stages are consecutive intervals between milestones. The five
 
 The mod rankings show up to ten entries per group, each at least 0.01 seconds. Initialization covers construction, Awake and OnEnable. Start measures eligible declared methods. Mod callbacks cover measured synchronous Harmony callbacks on ObjectDB.Awake and ZNetScene.Awake. A missing entry can fall below the cutoff or outside these paths. Removing a mod will not necessarily save the displayed time.
 
+## Update and asset timing
+
+- **Plugin Update** covers synchronous, parameterless `void Update()` methods on registered BepInEx plugins from `ZoneSystem.Start` to the end of world loading. Scene components and later coroutine work are outside this scope.
+- **AssetBundle.LoadAsset** times the outermost synchronous `LoadAsset(string, Type)` calls on the main thread during startup and world entry. The string-only and generic overloads use that same method. Counts include calls that throw. Async requests, bundle file reads outside this method and `LoadAllAssets` are outside its scope.
+- The owner is the active measured Harmony callback, plugin construction or plugin Update. The owner identifies the calling scope and can include work performed by other code. Calls with no measured owner appear as `(unattributed)`. The profiler does not walk the stack for each request.
+- **After ready** rankings cover only the extra server observation. For example, 6 seconds of asset loading inside an 8-second Update explains part of those 8 seconds. The durations overlap.
+- **Update and asset hook setup and removal** measures the time spent installing and removing these probes. It excludes per-call overhead. Setup can affect stage times. The temporary hooks are removed on completion or cancellation. A five-minute limit from `ZoneSystem.Start` bounds the probes if world loading never completes. A missing method or hook conflict can leave gaps in the rankings.
+
 ## Detailed measurements
 
 Both build configurations on `codex/detailed-profiling` add full tables, selected reference probes and a bounded observation period. They show six decimal places in seconds. Display precision does not guarantee clock accuracy. The same profiling switch controls both builds.

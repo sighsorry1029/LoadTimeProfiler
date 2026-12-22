@@ -1,14 +1,20 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using BepInEx;
+using BepInEx.Configuration;
 
 namespace LoadTimeProfiler;
 
 internal static class ProfilerLog
 {
     private const int MaximumRetainedLogs = 20;
+    private const string BackupPrefix = "LogOutput_LTP_";
+    private const string TimestampFormat = "yyyy-MM-dd_HH-mm-ss";
     private static readonly object Lock = new();
     private static StreamWriter? _writer;
     // Two fixed-width ASCII fields keep the latest totals visible without rewriting
@@ -18,6 +24,50 @@ internal static class ProfilerLog
     private static int _latestConnection;
 
     internal static string FilePath { get; private set; } = Path.Combine(Paths.ConfigPath, "LoadTimeProfiler", "pending.log");
+
+    internal static void BackupLogOutput()
+    {
+        var folder = new DirectoryInfo(Paths.BepInExRootPath);
+        if (!folder.Exists || (folder.Attributes & FileAttributes.ReparsePoint) != 0) return;
+        var previous = new FileInfo(Path.Combine(folder.FullName, "LogOutput.log"));
+        if (!previous.Exists || (previous.Attributes & FileAttributes.ReparsePoint) != 0) return;
+
+        // Chainloader may not have bound these keys yet. Read a private snapshot without saving it.
+        var core = new ConfigFile(Paths.BepInExConfigPath, saveOnInit: false) { SaveOnConfigSet = false };
+        if (!core.Bind("Logging.Disk", "Enabled", true).Value ||
+            core.Bind("Logging.Disk", "AppendLog", false).Value) return;
+
+        // Refuse a live writer and finish the copy before exposing it to retention.
+        using FileStream source = previous.Open(FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (source.Length == 0) return;
+
+        string path = CreateUniqueLogPath(folder.FullName, previous.LastWriteTime, BackupPrefix);
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        FileStream destination = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (destination) source.CopyTo(destination);
+            File.Move(temporary, path);
+        }
+        catch
+        {
+            File.Delete(temporary);
+            throw;
+        }
+
+        // The BepInEx root is shared. Keep this copy even if the system clock went backwards.
+        var older = folder.GetFiles(BackupPrefix + "*.log").Where(file =>
+            file.FullName != path && (file.Attributes & FileAttributes.ReparsePoint) == 0 && IsBackupName(file.Name));
+        RetainNewestLogs(older, MaximumRetainedLogs - 1);
+    }
+
+    private static bool IsBackupName(string name)
+    {
+        const string pattern = @"\A" + BackupPrefix + @"(.{19})(?:_(?:[2-9]|[1-9][0-9]+))?\.log\z";
+        Match match = Regex.Match(name, pattern);
+        return match.Success && DateTime.TryParseExact(match.Groups[1].Value, TimestampFormat,
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+    }
 
     internal static void Initialize()
     {
@@ -29,7 +79,7 @@ internal static class ProfilerLog
             try
             {
                 Directory.CreateDirectory(logDirectory);
-                RetainNewestLogs(logDirectory, MaximumRetainedLogs - 1);
+                RetainNewestLogs(new DirectoryInfo(logDirectory).GetFiles("*.log"), MaximumRetainedLogs - 1);
                 FilePath = CreateUniqueLogPath(logDirectory, sessionStarted);
                 FileStream stream = new(FilePath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
                 _writer = new StreamWriter(stream, new UTF8Encoding(false))
@@ -93,9 +143,9 @@ internal static class ProfilerLog
         }
     }
 
-    private static string CreateUniqueLogPath(string directory, DateTime timestamp)
+    private static string CreateUniqueLogPath(string directory, DateTime timestamp, string prefix = "")
     {
-        string baseName = timestamp.ToString("yyyy-MM-dd_HH-mm-ss");
+        string baseName = prefix + timestamp.ToString(TimestampFormat, CultureInfo.InvariantCulture);
         string path = Path.Combine(directory, baseName + ".log");
         for (int suffix = 2; File.Exists(path); suffix++)
         {
@@ -105,10 +155,9 @@ internal static class ProfilerLog
         return path;
     }
 
-    private static void RetainNewestLogs(string directory, int maximumExistingLogs)
+    private static void RetainNewestLogs(IEnumerable<FileInfo> files, int maximumExistingLogs)
     {
-        FileInfo[] logs = new DirectoryInfo(directory)
-            .GetFiles("*.log", SearchOption.TopDirectoryOnly)
+        FileInfo[] logs = files
             .OrderBy(file => file.LastWriteTimeUtc)
             .ThenBy(file => file.Name, StringComparer.Ordinal)
             .ToArray();

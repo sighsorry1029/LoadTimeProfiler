@@ -51,6 +51,9 @@ internal static class RegressionTests
         Run("tabular reports and stale work", WorkReports);
         Run("temporary PatchAll timing preserves other owners", PatchAllTiming);
         Run("single log retention leaves old sidecars untouched", Retention);
+        Run("disk log backup skips missing, empty, disabled and append-only logs", BackupDiskSettings);
+        Run("disk log backup keeps 20 complete copies in the BepInEx root and preserves other logs", BackupRetention);
+        Run("plugin initialization counts postfix and finalizer only once", InitializationOnce);
         Run("LocalizeKey exact supported identities", SupportedIdentities);
         Run("LocalizeKey replay, language isolation and invalidation", LocalizeKeyReplay);
         Run("LocalizeKey stale capture and alias bypass", LocalizeKeyMutation);
@@ -63,8 +66,11 @@ internal static class RegressionTests
     private static void InitializePaths()
     {
         // Resolving registered plugins for callback timing initializes BepInEx's own config.
-        typeof(BepInEx.Paths).GetProperty("ConfigPath", Any).SetValue(null, scratch);
-        typeof(BepInEx.Paths).GetProperty("BepInExConfigPath", Any).SetValue(null, Path.Combine(scratch, "BepInEx.cfg"));
+        string root = Path.Combine(scratch, "BepInEx");
+        string config = Directory.CreateDirectory(Path.Combine(root, "config")).FullName;
+        typeof(BepInEx.Paths).GetProperty("ConfigPath", Any).SetValue(null, config);
+        typeof(BepInEx.Paths).GetProperty("BepInExRootPath", Any).SetValue(null, root);
+        typeof(BepInEx.Paths).GetProperty("BepInExConfigPath", Any).SetValue(null, Path.Combine(config, "BepInEx.cfg"));
     }
 
     private static void Run(string name, Action test)
@@ -277,7 +283,7 @@ internal static class RegressionTests
         }
         string previous = Path.Combine(dir, "0.jsonl");
         File.WriteAllText(previous, "{\"schema\":1,\"session\":\"Startup\"}");
-        Call("ProfilerLog", "RetainNewestLogs", dir, 20);
+        Call("ProfilerLog", "RetainNewestLogs", (object)new DirectoryInfo(dir).GetFiles("*.log"), 20);
         Check(Directory.GetFiles(dir, "*.log").Length == 20 && !File.Exists(Path.Combine(dir, "2.log")) &&
             File.Exists(Path.Combine(dir, "3.log")) && File.Exists(previous), "incorrect retention");
     }
@@ -326,6 +332,101 @@ internal static class RegressionTests
         Patches patches = Harmony.GetPatchInfo(typeof(StartFixture).GetMethod("Start"));
         Check(patches != null && patches.Prefixes.Count == 1 && patches.Finalizers.Count == 1,
             "Duplicate discovery/session reset changed patch count.");
+    }
+
+    private static void BackupDiskSettings()
+    {
+        string folder = BepInEx.Paths.BepInExRootPath;
+        string log = Path.Combine(folder, "LogOutput.log");
+        File.Delete(log);
+        Call("ProfilerLog", "BackupLogOutput");
+        File.WriteAllText(log, "");
+        Call("ProfilerLog", "BackupLogOutput");
+        File.WriteAllText(log, "previous");
+        foreach (string option in new[] { "Enabled = false", "AppendLog = true" })
+        {
+            string settings = "[Logging.Disk]\n" + option + "\n[Other]\nEnabled = true\nAppendLog = false\n";
+            File.WriteAllText(BepInEx.Paths.BepInExConfigPath, settings);
+            Call("ProfilerLog", "BackupLogOutput");
+            Check(File.ReadAllText(BepInEx.Paths.BepInExConfigPath) == settings, "BepInEx.cfg was rewritten");
+        }
+        Check(Directory.GetFiles(folder).Length == 1 && File.ReadAllText(log) == "previous" &&
+            !Directory.Exists(Path.Combine(BepInEx.Paths.ConfigPath, "LoadTimeProfiler", "LogOutput")),
+            "unexpected backup or modified source");
+    }
+
+    private static void BackupRetention()
+    {
+        string folder = BepInEx.Paths.BepInExRootPath;
+        string log = Path.Combine(folder, "LogOutput.log");
+        string oldFolder = Directory.CreateDirectory(Path.Combine(BepInEx.Paths.ConfigPath, "LoadTimeProfiler", "LogOutput")).FullName;
+        string report = Path.Combine(BepInEx.Paths.ConfigPath, "LoadTimeProfiler", "unrelated.log");
+        string archived = Path.Combine(oldFolder, "LogOutput_2026-01-02_03-04-05.log");
+        File.WriteAllText(report, "report");
+        File.WriteAllText(archived, "archive");
+        File.WriteAllText(BepInEx.Paths.BepInExConfigPath, "[Logging.Disk]\nEnabled = true\nAppendLog = false\n");
+        DateTime previous = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Local);
+        string[] unrelated = { "LogOutput_2026-01-02_03-04-00.log", "LogOutput.log.1", "LogOutput_LTP_notes.log",
+            "LogOutput_LTP_2026-02-30_03-04-00.log", "LogOutput_LTP_2026-01-02_03-04-00_1.log" };
+        foreach (string name in unrelated)
+        {
+            string file = Path.Combine(folder, name);
+            File.WriteAllText(file, name);
+            File.SetLastWriteTime(file, previous.AddDays(-1));
+        }
+        string prefix = Path.Combine(folder, "LogOutput_LTP_2026-01-02_03-04-");
+        for (int i = 0; i < 20; i++)
+        {
+            string old = prefix + i.ToString("D2") + ".log";
+            File.WriteAllText(old, i.ToString());
+            File.SetLastWriteTime(old, previous.AddSeconds(i));
+        }
+        byte[] contents = { 0, 13, 10, 255, 42 };
+        File.WriteAllBytes(log, contents);
+        File.SetLastWriteTime(log, previous);
+        int expectedCount = 20 + 1 + unrelated.Length;
+        using (File.Open(log, FileMode.Open, FileAccess.Write, FileShare.Read))
+        {
+            try { Call("ProfilerLog", "BackupLogOutput"); }
+            catch (TargetInvocationException ex) when (ex.InnerException is IOException) { }
+        }
+        Check(Directory.GetFiles(folder).Length == expectedCount && File.Exists(prefix + "00.log"),
+            "a busy log caused rotation or a partial copy");
+        // A directory at the intended final path forces a failure after the temporary copy.
+        string target = prefix + "05_2.log";
+        Directory.CreateDirectory(target);
+        try { Call("ProfilerLog", "BackupLogOutput"); }
+        catch (TargetInvocationException ex) when (ex.InnerException is IOException || ex.InnerException is UnauthorizedAccessException) { }
+        Directory.Delete(target);
+        Check(Directory.GetFiles(folder).Length == expectedCount && File.Exists(prefix + "00.log"),
+            "a failed backup removed an older log or left temporary data");
+        Call("ProfilerLog", "BackupLogOutput");
+        Check(File.ReadAllBytes(log).SequenceEqual(contents) &&
+            File.ReadAllBytes(target).SequenceEqual(contents) &&
+            File.ReadAllText(prefix + "05.log") == "5",
+            "a same-second backup changed the source or replaced a previous backup");
+        Check(Directory.GetFiles(folder).Length == expectedCount && !File.Exists(prefix + "00.log") &&
+            File.Exists(prefix + "01.log"), "incorrect backup retention");
+        File.SetLastWriteTime(target, previous.AddMinutes(-1));
+        Call("ProfilerLog", "BackupLogOutput");
+        Check(Directory.GetFiles(folder).Length == expectedCount && !File.Exists(target) &&
+            File.ReadAllBytes(prefix + "05_3.log").SequenceEqual(contents), "numbered backups escaped retention");
+        Check(File.ReadAllText(report) == "report" && File.ReadAllText(archived) == "archive" &&
+            unrelated.All(name => File.ReadAllText(Path.Combine(folder, name)) == name), "an unrelated log changed");
+    }
+
+    private static void InitializationOnce()
+    {
+        Call("ChainloaderProfiler", "ResetSession");
+        object state = Create(T("ChainloaderProfiler+PluginInitializationState"), typeof(StartFixture), Create(T("ChainloaderProfiler+PluginIdentity"), "fixture", "Fixture"),
+            System.Diagnostics.Stopwatch.GetTimestamp() - System.Diagnostics.Stopwatch.Frequency);
+        Call("ChainloaderProfiler", "CompletePlugin", state);
+        IDictionary timings = (IDictionary)Field("ChainloaderProfiler", "Initializations");
+        object first = timings["fixture"];
+        Call("ChainloaderProfiler", "CompletePlugin", state);
+        Check(first != null && (int)Property(timings["fixture"], "Count") == 1, "duplicate completion changed initialization time");
+        Call("ChainloaderProfiler", "ResetSession");
+        Check(timings.Count == 0, "initializations survived reset");
     }
 
     private static MethodInfo DeepTarget => typeof(ObjectDB).GetMethod("Awake", Any);

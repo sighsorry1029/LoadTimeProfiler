@@ -32,7 +32,7 @@ internal static class LogFiltering
     {
         lock (LifecycleLock)
         {
-            if (_manualHarmony != null) return;
+            if (!configuration.StartupSettings.LogFilteringEnabled || _manualHarmony != null) return;
             CheckForConflicts();
             if (_conflict != null) return;
             Volatile.Write(ref _config, configuration);
@@ -132,7 +132,7 @@ internal static class LogFiltering
                 !string.Equals(name, "QuietLogs", StringComparison.OrdinalIgnoreCase)) continue;
             if (Interlocked.CompareExchange(ref _conflict, name, null) == null)
             {
-                Disable();
+                Dispose();
                 Report("Logging filter disabled because " + name + " is also loaded. Remove that standalone patcher and restart to use integrated filtering. Other LoadTimeProfiler features remain active.");
             }
             return;

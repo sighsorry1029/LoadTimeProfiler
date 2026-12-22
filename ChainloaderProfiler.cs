@@ -18,6 +18,7 @@ internal static class ChainloaderProfiler
     private static readonly Dictionary<string, MutableTiming> Starts = new(StringComparer.Ordinal);
     private static readonly Dictionary<MethodBase, PluginIdentity> StartMethods = new();
     private static bool _chainloaderActive;
+    [ThreadStatic] internal static PluginInitializationState? CurrentPlugin;
     private static long _chainloaderStarted;
     private static double _preChainloaderMilliseconds;
     private static double _chainloaderMilliseconds;
@@ -25,6 +26,7 @@ internal static class ChainloaderProfiler
 
     internal static void ResetSession()
     {
+        CurrentPlugin = null;
         lock (Lock)
         {
             Initializations.Clear();
@@ -56,6 +58,7 @@ internal static class ChainloaderProfiler
 
     internal static void EndChainloader()
     {
+        CurrentPlugin = null;
         long end = Stopwatch.GetTimestamp();
         lock (Lock)
         {
@@ -86,7 +89,7 @@ internal static class ChainloaderProfiler
             }
         }
 
-        return new PluginInitializationState(componentType, ResolveIdentity(componentType), Stopwatch.GetTimestamp());
+        return CurrentPlugin = new PluginInitializationState(componentType, ResolveIdentity(componentType), Stopwatch.GetTimestamp());
     }
 
     internal static void CompletePlugin(PluginInitializationState? state)
@@ -97,6 +100,7 @@ internal static class ChainloaderProfiler
         }
 
         state.Completed = true;
+        if (CurrentPlugin == state) CurrentPlugin = state.Parent;
         double elapsed = TicksToMilliseconds(Stopwatch.GetTimestamp() - state.StartTimestamp);
         lock (Lock)
         {
@@ -266,6 +270,7 @@ internal static class ChainloaderProfiler
             StartTimestamp = startTimestamp;
         }
 
+        internal PluginInitializationState? Parent { get; } = CurrentPlugin;
         internal Type ComponentType { get; }
         internal PluginIdentity Identity { get; }
         internal long StartTimestamp { get; }

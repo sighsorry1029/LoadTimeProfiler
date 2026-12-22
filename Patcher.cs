@@ -14,7 +14,7 @@ namespace LoadTimeProfiler;
 public static class LoadTimeProfilerPatcher
 {
     internal const string ModName = "LoadTimeProfiler";
-    internal const string ModVersion = "1.3.3";
+    internal const string ModVersion = "1.3.7";
     internal const string Author = "sighsorry";
     internal const string ModGUID = Author + ".LoadTimeProfiler";
     internal const string ConfigFileName = ModGUID + ".cfg";
@@ -42,6 +42,8 @@ public static class LoadTimeProfilerPatcher
     public static void Initialize()
     {
         if (Interlocked.Exchange(ref _bootstrapped, 1) != 0) return;
+        string processName = Paths.ProcessName ?? string.Empty;
+        IsDedicatedServer = processName.IndexOf("valheim_server", StringComparison.OrdinalIgnoreCase) >= 0;
         AttachBepInExLogger();
         try
         {
@@ -63,6 +65,12 @@ public static class LoadTimeProfilerPatcher
 
         if (Configuration is ModConfiguration config)
         {
+            // Chainloader.Initialize opens the new disk log before BeforeChainloaderStart runs.
+            if (config.StartupSettings.LogOutputBackupEnabled)
+            {
+                try { ProfilerLog.BackupLogOutput(); }
+                catch (Exception ex) { LogWarning("Could not back up LogOutput.log: " + ex.Message); }
+            }
             try { LogFiltering.Install(config); }
             catch (Exception ex)
             {
@@ -86,7 +94,10 @@ public static class LoadTimeProfilerPatcher
         catch (Exception ex) { LogError("Could not inject runtime entrypoint: " + ex); }
     }
 
-    public static void Finish() => LogFiltering.CheckForConflicts();
+    public static void Finish()
+    {
+        if (Configuration?.StartupSettings.LogFilteringEnabled == true) LogFiltering.CheckForConflicts();
+    }
 
     private static void InjectRuntimeEntrypoint(AssemblyDefinition assembly)
     {
@@ -119,8 +130,6 @@ public static class LoadTimeProfilerPatcher
         Initialize();
         if (_initialized) return;
         _initialized = true;
-        string processName = Paths.ProcessName ?? string.Empty;
-        IsDedicatedServer = processName.IndexOf("valheim_server", StringComparison.OrdinalIgnoreCase) >= 0;
         if (ProfilingEnabled)
         {
             ProfilerLog.Initialize();

@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.3.7
+
+- LoadTimeProfiler now keeps up to 20 previous logs beside `BepInEx/LogOutput.log` as `LogOutput_LTP_yyyy-MM-dd_HH-mm-ss.log`. Backups in the old folder stay there. Only files matching the new backup naming pattern count toward the limit.
+- Dedicated servers now back up logs by default. Each client, host, and server uses its own `LogOutputBackupEnabled` setting. Set it to `false` before the next launch to stop new backups.
+- The top of `[Logging.Mods]` now explains all four log groups, the `Errors, Warnings` default, and how to enable every group or silence a mod with `None`.
+- On startup, LoadTimeProfiler fills in missing `[General]` settings and descriptions in existing config files while preserving saved values, per-mod rules, and user comments.
+
+## 1.3.6
+
+- Added `Plugin Update` timings during world loading and `AssetBundle.LoadAsset` timings and call counts for synchronous asset loads. Asset time can be part of a plugin's total, so avoid adding the two together.
+- Dedicated server reports now show the first three frames after the server becomes ready, including the longest interval. This can reveal stalls that occur after the `Server Startup` timer stops.
+- Update and asset timing hooks run only during measurement. Reports include the time spent installing and removing them.
+- Updated the PowerShell report reader to export the new measurements while retaining support for older logs.
+
+## 1.3.5
+
+- Clients and local hosts now back up the previous `LogOutput.log` before BepInEx overwrites it at launch. The latest 20 backups are kept in `BepInEx/config/LoadTimeProfiler/LogOutput/`, separate from timing reports.
+- Added `LogOutputBackupEnabled` under `[General]` and in ConfigManager. It defaults to `true` and works independently of profiling and log filtering. Turn it off to stop new backups on the next launch and keep existing files.
+- Backups are skipped on dedicated servers, when BepInEx disk logging is disabled, or when `AppendLog = true`. Older backups are removed only after a new copy succeeds.
+
+## 1.3.4
+
+- Simplified loading reports. Each startup or world entry shows its total in seconds, the longest stages and their share of the wait. Reconnects and failed attempts keep separate entries.
+- Show up to ten mods per ranking with at least 0.10 seconds of measured plugin initialization or world setup callbacks. Removed individual plugin Start hooks and duplicate report headers.
+- Added a PowerShell reader in the GitHub repository to export totals, stages and mod rankings from text logs to CSV.
+- Added `LogFilteringEnabled` under `[General]`. It defaults to true. Turn it off and restart to skip filtering, automatic rule generation and per-mod checkboxes while keeping saved rules.
+- Clients and dedicated servers now list loaded plugins by GUID under `[Logging.Mods]` when filtering is active. New entries allow errors and warnings. Existing choices survive upgrades and temporarily missing mods. Edit the file or use ConfigManager to change individual rules during play.
+
 ## 1.3.3
 
 - Shortened the README and clarified where to find timing reports, how to read them, and which settings to use alongside other mods.

@@ -53,9 +53,13 @@ internal static class LifecyclePatches
 
         if (!dedicatedServer && target.ObservesConnectionLogout)
         {
+            // Preserve the failure-decision timeline, but stop profiling game work on logout.
+            LoadingWorkProfiler.For(ProfileSession.Connection)?.Detach();
             Observation.CancelConnection("logout");
             ObserveConnectionLogout();
         }
+        if (!dedicatedServer && target.Label == "FejdStartup.Awake")
+            LoadingWorkProfiler.For(ProfileSession.Connection)?.Detach();
 
         if (!dedicatedServer && target.MarksFailureDecisionFallback)
         {
@@ -78,6 +82,8 @@ internal static class LifecyclePatches
             DeepLobbyAttributionProfiler.PrepareForActiveSession(method);
         }
 
+        if (target.Label == "ZoneSystem.Start")
+            LoadingWorkProfiler.BeginUpdates();
         LifecyclePhaseProfiler.BeginTarget(method, target.Label);
         DeepLobbyAttributionProfiler.BeginTarget(method);
     }

@@ -28,7 +28,7 @@ try {
     )
     [IO.File]::WriteAllLines($first, ($fixture -replace '\|', [char]9))
     [IO.File]::WriteAllLines($second, @('Report format: 1','[Connection #1]','[summary]',('totalMs' + [char]9 + '111.100')))
-    [IO.File]::WriteAllText($old, 'Report format: 99')
+    [IO.File]::WriteAllLines($old, @('Report format: 99','[Startup #1]','Start to Lobby    10.00 s    client'))
     $runs = @(& $reader (Join-Path $root '*.log') -WarningAction SilentlyContinue -WarningVariable warnings)
     if ($runs.Count -ne 4 -or $warnings.Count -ne 2) { throw 'Missing-session or unsupported-file handling failed.' }
     $start = $runs | Where-Object Session -eq 'Startup/1'
@@ -97,6 +97,52 @@ try {
         $ranks[3].Session -ne 'Connection/1' -or $ranks[3].Seconds -ne 0.58) { throw 'Ranking parsing failed.' }
     $raw = & $reader $debugLog -Section work
     if ($raw.totalSeconds -ne 0.000123 -or $raw.plugin -cne 'A\B') { throw 'Debug detail parsing failed.' }
+    # The branch label changed independently of the compiler configuration.
+    [IO.File]::WriteAllLines($debugLog, ($detail -replace 'Build: Debug','Build: Detailed' -replace '\|', [char]9))
+    $branch = @(& $reader $debugLog)
+    if ($branch.Count -ne 1 -or $branch[0].Build -ne 'Detailed' -or $branch[0].TotalSeconds -ne $server.TotalSeconds) {
+        throw 'Detailed branch compatibility failed.'
+    }
+    # No metadata or startup section is required. A truncated final attempt must not borrow the last total.
+    [IO.File]::WriteAllLines($standard, @(
+        'Instrumentation warning: fixture',
+        '[Connection #1]','Lobby to World    <0.01 s    remote    failed','Reason: disconnected','',
+        '[Connection #2]','Lobby to World    25.85 s    host','',
+        '[Stages]','   9.22 s   36%   Waiting for player spawn','',
+        '[Mod callbacks]','   0.10 s   Example Mod','',
+        '[Connection #3]'
+    ))
+    $runs = @(& $reader $standard -WarningAction SilentlyContinue -WarningVariable warnings)
+    if ($warnings.Count -ne 1 -or $runs.Count -ne 2 -or $runs[0].Build -ne 'Standard' -or
+        $runs[0].Result -ne 'failed' -or $runs[0].TotalBelowSeconds -ne 0.01 -or
+        $runs[1].Session -ne 'Connection/2' -or $runs[1].Result -ne 'completed' -or
+        $runs[1].TotalMs -ne 25850) { throw 'Headerless reconnect handling failed.' }
+    $stage = & $reader $standard -Section stages
+    $rank = & $reader $standard -Section rankings
+    if ($stage.SharePercent -ne 36 -or $rank.Seconds -ne 0.1 -or $rank.Session -ne 'Connection/2') {
+        throw 'Headerless stage or ranking parsing failed.'
+    }
+    [IO.File]::WriteAllLines($standard, @(
+        '[Startup #1]','Server Startup    15.33 s    dedicated',
+        'Update and asset hook setup and removal: <0.01 s',
+        'After server ready (3 frames): 6.92 s    longest interval 6.84 s',
+        '[Plugin Update]','  0.12 s   Example Mod',
+        '[AssetBundle.LoadAsset]','  0.11 s   Example Mod (2 calls)',
+        '[After ready Plugin Update]','  6.80 s   Example Mod',
+        '[After ready AssetBundle.LoadAsset]','  6.57 s   Example Mod (133 calls)'
+    ))
+    $timings = @(& $reader $standard -Section rankings)
+    if ($timings.Count -ne 4 -or $timings[3].Group -ne 'After ready AssetBundle.LoadAsset' -or
+        $timings[3].Seconds -ne 6.57 -or $timings[3].Calls -ne 133 -or $timings[3].Name -ne 'Example Mod' -or
+        $null -ne $timings[2].Calls) { throw 'Update and synchronous asset rankings failed.' }
+    $runs = @(& $reader @($standard,$debugLog,$second))
+    if ($null -ne $runs[0].HookSetupSeconds -or $runs[0].HookSetupBelowSeconds -ne 0.01 -or
+        $runs[0].ReadyFrames -ne 3 -or $runs[0].AfterReadySeconds -ne 6.92 -or
+        $runs[0].LongestIntervalSeconds -ne 6.84 -or $null -ne $runs[1].ReadyFrames) {
+        throw 'Post-ready observation did not stay separate from startup and other sessions.'
+    }
+    if ($runs.Count -ne 3 -or $runs[0].Role -ne 'dedicated' -or $runs[0].TotalSeconds -ne 15.33 -or
+        $runs[1].Build -ne 'Detailed' -or $runs[2].TotalMs -ne 111.1) { throw 'Mixed headerless and old logs failed.' }
     'Report reader tests passed.'
 } finally {
     [Threading.Thread]::CurrentThread.CurrentCulture = $original

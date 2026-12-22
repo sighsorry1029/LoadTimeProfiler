@@ -87,6 +87,7 @@ internal static class TimelineProfiler
             Connection.AddMilestone(label, now);
         }
         Observation.Begin(ProfileSession.Connection, generation, now);
+        LoadingWorkProfiler.Begin(ProfileSession.Connection);
         return true;
     }
 
@@ -265,6 +266,14 @@ internal static class TimelineProfiler
         }
 
         Action? writeWork = Observation.Finish(snapshot.Session, snapshot.Generation, result, now);
+        if (snapshot.Work != null)
+        {
+            if (snapshot.Role == "dedicated" && result == "completed" &&
+                snapshot.Work.ObserveReady(() => WriteReportSafely(snapshot)))
+                return;
+            snapshot.Work.Stop();
+        }
+
         if (deferReport &&
             TryDeferReport(snapshot))
         {
@@ -411,6 +420,7 @@ internal static class TimelineProfiler
                 rows.Row(info.Metadata.GUID, info.Metadata.Version?.ToString());
         }
 
+        snapshot.Work?.AppendReport(rows);
         rows.Write();
         ProfilerLog.UpdateTotal(snapshot.Session, snapshot.Generation, time + status);
         LoadTimeProfilerPatcher.LogInfo($"{snapshot.Name} profile {snapshot.Result}: {FormatTiming(snapshot.TotalMilliseconds)}. See {ProfilerLog.FilePath}.");
@@ -653,6 +663,7 @@ internal static class TimelineProfiler
         {
             Session = session;
             Role = CaptureRole(session);
+            Work = LoadingWorkProfiler.For(session);
             Name = name;
             Result = result;
             TotalMilliseconds = totalMilliseconds;
@@ -667,6 +678,7 @@ internal static class TimelineProfiler
         }
 
         internal ProfileSession Session { get; }
+        internal LoadingWorkProfiler? Work { get; }
         internal string Name { get; }
         // Reports can be deferred until after logout or a new connection.
         private static string CaptureRole(ProfileSession session)
