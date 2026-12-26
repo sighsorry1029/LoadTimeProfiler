@@ -93,6 +93,11 @@ internal static class LifecyclePhaseProfiler
             phases = Sessions[session].Snapshot();
         }
 
+        rows.Ranking("World initialization", phases
+            .Where(p => p.Label == "WorldGenerator.Initialize" || p.Label == "ObjectDB.UpdateRegisters" ||
+                        p.Label.StartsWith("Minimap.", StringComparison.Ordinal))
+            .Select(p => (p.Label == "ObjectDB.UpdateRegisters" ? $"{p.Label} ({p.Count} calls)" : p.Label, p.ElapsedMilliseconds)));
+
         rows.Table("lifecycle", "inclusiveSeconds", "count", "name");
         foreach (PhaseTiming phase in phases.OrderByDescending(value => value.ElapsedMilliseconds))
             rows.Row(phase.ElapsedMilliseconds, phase.Count, phase.Label);

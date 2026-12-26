@@ -1,13 +1,9 @@
 <#
 Run a native headless Valheim client or guarded dedicated-runtime smoke test.
 ConfigManager is included only when its DLL is explicitly provided.
-Copies the executable/loader/core into a unique temporary directory and links
-the installed read-only game assets. Config, BepInEx output, player log, and
-Valheim savedir stay in that directory; normal native engine preference access
-still occurs. No existing mod/profile deployment or world/server startup.
-
-Temporary artifacts and asset junctions are deliberately retained, never
-recursively deleted. The timeout terminates only the process this script owns.
+GameTest reserves the selected role, substitutes a private preloader and keeps
+logs in a separate run directory. The driver and selected fixtures run with
+the VTM offline adapter. The original loader is restored after the process exits.
 
 Examples:
   ./tests/RunUnitySmoke.ps1 -PrepareOnly
@@ -60,6 +56,7 @@ $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'The native smoke runner requires Windows.'
 }
+if ($DedicatedRuntime -and !$PSBoundParameters.ContainsKey('GameExecutable')) { $GameExecutable='D:\SteamLibrary\steamapps\common\Valheim dedicated server\valheim_server.exe' }
 $GameExecutable = (Resolve-Path -LiteralPath $GameExecutable).Path
 $BepInExCorePath = (Resolve-Path -LiteralPath $BepInExCorePath).Path
 if (-not $AssemblyPath) { $AssemblyPath = Join-Path $PSScriptRoot '../bin/Debug/LoadTimeProfiler.dll' }
@@ -76,46 +73,37 @@ if ($DedicatedRuntime) {
 } elseif ($gameName -eq 'valheim_server') {
     throw 'Use -DedicatedRuntime for the server executable so isolation guards are installed.'
 }
-if (!$LoaderDirectory) { $LoaderDirectory = $gameSource }
+if (!$LoaderDirectory) { $LoaderDirectory = if($DedicatedRuntime){Split-Path -Parent (Split-Path -Parent $BepInExCorePath)}else{$gameSource} }
 $LoaderDirectory = (Resolve-Path -LiteralPath $LoaderDirectory).Path
 $doorstopVersion = [IO.File]::ReadAllText((Join-Path $LoaderDirectory '.doorstop_version')).Trim()
 if ($doorstopVersion -ne '4.4.0') { throw "Doorstop $doorstopVersion has not been validated by this runner." }
 
-$scratch = Join-Path ([IO.Path]::GetTempPath()) ('LoadTimeProfiler-unity-' + [Guid]::NewGuid().ToString('N'))
-$game = Join-Path $scratch 'Game'
-$bepRoot = Join-Path $scratch 'BepInEx'
-$core = Join-Path $bepRoot 'core'
-$config = Join-Path $bepRoot 'config'
-$plugins = Join-Path $bepRoot 'plugins'
-$patchers = Join-Path $bepRoot 'patchers'
-$saves = Join-Path $scratch 'saves'
-foreach ($directory in @($scratch, $game, $core, $config, $plugins, $patchers, $saves)) {
-    New-Item -ItemType Directory -Path $directory | Out-Null
-}
-Write-Host "Native smoke artifacts: $scratch"
-
-# Copy file contents so Gale's linked core entries do not stay linked to a profile.
-foreach ($file in Get-ChildItem -LiteralPath $BepInExCorePath -File) {
-    [IO.File]::Copy($file.FullName, (Join-Path $core $file.Name))
-}
-foreach ($name in @([IO.Path]::GetFileName($GameExecutable), 'UnityPlayer.dll', 'steam_appid.txt')) {
-    [IO.File]::Copy((Join-Path $gameSource $name), (Join-Path $game $name))
-}
-foreach ($name in @('winhttp.dll', 'doorstop_config.ini', '.doorstop_version')) {
-    [IO.File]::Copy((Join-Path $LoaderDirectory $name), (Join-Path $game $name))
-}
-if (Test-Path -LiteralPath (Join-Path $gameSource 'UnityCrashHandler64.exe')) {
-    [IO.File]::Copy((Join-Path $gameSource 'UnityCrashHandler64.exe'), (Join-Path $game 'UnityCrashHandler64.exe'))
-}
-foreach ($name in @(($gameName + '_Data'), 'MonoBleedingEdge')) {
-    $source = (Resolve-Path -LiteralPath (Join-Path $gameSource $name)).Path
-    New-Item -ItemType Junction -Path (Join-Path $game $name) -Target $source | Out-Null
-}
+$gt=[IO.Path]::GetFullPath("$PSScriptRoot/../GameTest")
+. "$gt/tools/Scenario.ps1"
+$mode=if($DedicatedRuntime){'Server'}else{'Client'}
+$source=@{}
+$source[$mode+'Source']=$gameSource
+$session=Enter-ValheimScenario -GameTest $gt -Name UnitySmoke -Mode $mode -Native -Loader $LoaderDirectory -CorePath $BepInExCorePath @source
+try {
+    $scratch=Join-Path $session.LogRoot $mode
+    $saves=Join-Path $session.SaveRoot $mode
+    $game=$session.$mode
+    $bepRoot=Join-Path $game 'BepInEx'
+    $core=Join-Path $bepRoot 'core'
+    $config=Join-Path $bepRoot 'config'
+    $plugins=Join-Path $bepRoot 'plugins'
+    $initial = @(Get-ChildItem -LiteralPath $plugins -Force)
+    if ($initial.Count -ne 1 -or $initial[0].PSIsContainer -or $initial[0].Name -ne 'ValheimTestManager.Offline.dll') {
+        throw 'Expected only the VTM offline adapter before staging Unity smoke fixtures.'
+    }
+    $patchers=Join-Path $bepRoot 'patchers'
+    Write-Host "Native smoke logs $scratch"
 $temporaryExecutable = Join-Path $game ([IO.Path]::GetFileName($GameExecutable))
 $preloaderPath = Join-Path $core 'BepInEx.Preloader.dll'
 
 # Metadata only: do not execute or initialize the preloader while auditing paths.
-Add-Type -Path (Join-Path $core 'Mono.Cecil.dll')
+# Load from bytes so this PowerShell process releases the per-run file before restore.
+[void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Join-Path $core 'Mono.Cecil.dll')))
 $preloader = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($preloaderPath)
 $bepAssembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $core 'BepInEx.dll'))
 try {
@@ -156,7 +144,7 @@ $propertyJson = & dotnet msbuild $projectPath -nologo '-getProperty:MSBuildTools
 if ($LASTEXITCODE -ne 0) { throw 'Could not evaluate compiler paths.' }
 $properties = ($propertyJson -join [Environment]::NewLine | ConvertFrom-Json).Properties
 # Product references and runtime assets use the original game assemblies.
-# Runtime assets come only from the installed game's normal data directory junction.
+# The role runtime uses the versioned read-only StreamingAssets cache.
 # Never run the main project's deployment/package targets from this runner.
 [IO.File]::Copy($AssemblyPath, (Join-Path $patchers 'LoadTimeProfiler.dll'))
 $managerCopyPath = $null
@@ -241,6 +229,10 @@ $productConfig = @"
 $filterLine
 $backupLine
 ProfilingEnabled = $startupEnabled
+TypeLookupCacheEnabled = $startupEnabled
+HarmonyBatchingEnabled = false
+ObjectNameCacheEnabled = $startupEnabled
+LocalSpawnAccelerationEnabled = false
 LocalizationCacheEnabled = $startupEnabled
 ConfigWriteCoalescingEnabled = $startupEnabled
 ConfigAutoReloadEnabled = $autoReloadEnabled
@@ -257,7 +249,7 @@ $doorstopConfig = [IO.File]::ReadAllText($doorstopConfigPath)
 $doorstopConfig = [regex]::Replace($doorstopConfig, '(?m)^target_assembly\s*=.*$', ('target_assembly=' + $preloaderPath))
 [IO.File]::WriteAllText($doorstopConfigPath, $doorstopConfig, $utf8)
 
-$launchArguments = @('-batchmode', '-nographics', '-savedir', $saves, '-logFile', (Join-Path $scratch 'Player.log'), '--doorstop-target-assembly', $preloaderPath)
+$launchArguments = @('-batchmode', '-nographics', '-nosound', '-savedir', $saves, '-logFile', (Join-Path $scratch 'Player.log'), '--doorstop-target-assembly', $preloaderPath)
 $plan = [ordered]@{
     Executable = $temporaryExecutable
     Arguments = $launchArguments
@@ -328,6 +320,7 @@ try {
     Write-Host "Native process exit code: $($process.ExitCode)"
     $resultPath = Join-Path $bepRoot 'UnitySmokeResult.txt'
     if (!(Test-Path -LiteralPath $resultPath)) { throw "Probe did not produce a result. Exit=$($process.ExitCode); inspect $scratch" }
+    Copy-Item -LiteralPath $resultPath -Destination (Join-Path $scratch 'UnitySmokeResult.txt')
     $results = [IO.File]::ReadAllText($resultPath)
     Write-Host $results
     if ($process.ExitCode -ne 0 -or $results -notmatch '(?m)^STATUS=PASS\r?$') {
@@ -343,3 +336,4 @@ finally {
     }
     $process.Dispose()
 }
+} finally { Exit-ValheimScenario -Session $session }

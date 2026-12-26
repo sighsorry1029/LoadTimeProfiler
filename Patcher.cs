@@ -31,11 +31,19 @@ public static class LoadTimeProfilerPatcher
     internal static bool ConfigAutoReloadEnabled { get; private set; }
     internal static float ConnectionTimeoutSeconds { get; private set; } = 120f;
     internal static bool TimeoutProtectionEnabled => ConnectionTimeoutSeconds > 0f;
-    internal static bool StartupAccelerationEnabled => LocalizationCacheEnabled || ConfigWriteCoalescingEnabled;
-    internal static bool RuntimeInstrumentationNeeded => ProfilingEnabled || LocalizationCacheEnabled;
+    internal static bool TypeLookupCacheEnabled => Configuration?.StartupSettings.TypeLookupCacheEnabled == true;
+    internal static bool HarmonyBatchingEnabled => Configuration?.StartupSettings.HarmonyBatchingEnabled == true;
+    internal static bool ObjectNameCacheEnabled => Configuration?.StartupSettings.ObjectNameCacheEnabled == true;
+    internal static bool LocalSpawnAccelerationEnabled => !IsDedicatedServer && Configuration?.StartupSettings.LocalSpawnAccelerationEnabled == true;
+    internal static bool LocalTerrainAccelerationEnabled => !IsDedicatedServer && Configuration?.StartupSettings.LocalTerrainAccelerationEnabled == true;
+    internal static bool LoadingHooksEnabled => TypeLookupCacheEnabled || ObjectNameCacheEnabled ||
+        LocalSpawnAccelerationEnabled || LocalTerrainAccelerationEnabled;
+    internal static bool StartupAccelerationEnabled => LocalizationCacheEnabled || ConfigWriteCoalescingEnabled ||
+        LoadingHooksEnabled || HarmonyBatchingEnabled;
+    internal static bool RuntimeInstrumentationNeeded => ProfilingEnabled || LocalizationCacheEnabled || LoadingHooksEnabled || HarmonyBatchingEnabled;
     // Logging has its own process lifetime, including when every startup feature is disabled.
     internal static bool AnyStartupFeatureEnabled =>
-        ProfilingEnabled || LocalizationCacheEnabled || ConfigWriteCoalescingEnabled || TimeoutProtectionEnabled;
+        ProfilingEnabled || StartupAccelerationEnabled || TimeoutProtectionEnabled;
     internal static bool IsDedicatedServer { get; private set; }
 
     // BepInEx calls this before Cecil processing. Do not resolve Unity/game types here.

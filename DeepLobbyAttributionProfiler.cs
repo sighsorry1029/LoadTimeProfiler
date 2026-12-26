@@ -27,6 +27,7 @@ internal static class DeepLobbyAttributionProfiler
     private static Stack<CallbackState>? _activeCallbacks;
 
     private static PreparationSummary _lastPreparation;
+    private static bool Enabled => LoadTimeProfilerPatcher.Configuration?.StartupSettings.ModCallbackProfilingEnabled != false;
 
     internal static void ResetSession()
     {
@@ -42,6 +43,7 @@ internal static class DeepLobbyAttributionProfiler
 
     internal static void PrepareForActiveSession(MethodBase? activePreparationMethod = null)
     {
+        if (!Enabled) return;
         long started = Stopwatch.GetTimestamp();
         HashSet<MethodBase> blockedMethods = LoadTimeProfilerPatcher.IsDedicatedServer
             ? new HashSet<MethodBase>()
@@ -137,7 +139,7 @@ internal static class DeepLobbyAttributionProfiler
         ProfileSession session = LoadTimeProfilerPatcher.IsDedicatedServer
             ? ProfileSession.Startup
             : ProfileSession.Connection;
-        if (!TargetLabels.TryGetValue(target, out string label) ||
+        if (!TargetLabels.TryGetValue(target, out string label) || !Enabled ||
             !TimelineProfiler.IsActive(session))
         {
             return;
@@ -191,6 +193,11 @@ internal static class DeepLobbyAttributionProfiler
 
     internal static void AppendReport(ProfileRows rows)
     {
+        if (!Enabled)
+        {
+            rows.Fields("deepSetup", ("enabled", false));
+            return;
+        }
         PluginSnapshot[] plugins;
         PreparationSummary preparation;
         lock (Lock)

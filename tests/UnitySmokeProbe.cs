@@ -138,6 +138,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         patcherType = product.GetType("LoadTimeProfiler.LoadTimeProfilerPatcher", true);
         CheckInstallation(product);
         CheckStartupFlags("initial");
+        if (startupFeaturesEnabled) CheckObjectNames(product);
+        if (startupFeaturesEnabled) CheckBiomeLoop(product);
 
         PluginInfo fixtureA;
         PluginInfo fixtureB;
@@ -188,6 +190,14 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             startupReport = ReadSharedText(reportPath);
         }
         else Record("disabled profiling creates no text or JSON report", NoReports());
+        foreach (string target in new[] { "ZNet:ClientConnect", "ZNet:RPC_ClientHandshake", "ZNet:SendPeerInfo",
+            "ZNet:RPC_PeerInfo", "WorldGenerator:Initialize", "Minimap:GenerateWorldMap", "Minimap:LoadMapData",
+            "Minimap:TryLoadMinimapTextureData" })
+        {
+            MethodInfo method = AccessTools.Method(target);
+            Record("original game: profiling switch controls " + target, method != null &&
+                (Harmony.GetPatchInfo(method)?.Owners.Contains("sighsorry.LoadTimeProfiler.runtime") == true) == startupFeaturesEnabled);
+        }
         Record("temporary timing hooks absent outside loading",
             !Harmony.HasAnyPatches("sighsorry.LoadTimeProfiler.loading-work"));
 
@@ -324,8 +334,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             previousLine = line;
         }
         string backupHelp;
-        Record("startup adds missing descriptions for all seven General settings and explains local backup retention",
-            descriptions.Count == 7 && descriptions.TryGetValue("LogOutputBackupEnabled", out backupHelp) &&
+        Record("startup describes every General setting and explains local backup retention",
+            descriptions.Count == 13 && descriptions.TryGetValue("LogOutputBackupEnabled", out backupHelp) &&
             backupHelp.Contains("20") && backupHelp.Contains("LogOutput.log") && backupHelp.Contains("BepInEx/") &&
             backupHelp.Contains("client") && backupHelp.Contains("server"));
         string help = groupHelp.ToString();
@@ -337,6 +347,12 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             ReadConfigValue(text, "General", "LogFilteringEnabled") == (logFilteringEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "LogOutputBackupEnabled") == (logOutputBackupEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "ProfilingEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
+            ReadConfigValue(text, "General", "ModCallbackProfilingEnabled") == "true" &&
+            ReadConfigValue(text, "General", "TypeLookupCacheEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
+            ReadConfigValue(text, "General", "HarmonyBatchingEnabled") == "false" &&
+            ReadConfigValue(text, "General", "ObjectNameCacheEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
+            ReadConfigValue(text, "General", "LocalSpawnAccelerationEnabled") == "false" &&
+            ReadConfigValue(text, "General", "LocalTerrainAccelerationEnabled") == "false" &&
             ReadConfigValue(text, "General", "LocalizationCacheEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "ConfigWriteCoalescingEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "ConfigAutoReloadEnabled") == (configAutoReloadEnabled ? "true" : "false") &&
@@ -356,6 +372,58 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             ReadConfigValue(text, "Logging.Mods", SmokeEarlyLogs.UnloadedGuid) == "None");
         results.Add("PRODUCT=" + product.FullName);
         results.Add("CONFIG=" + configPath);
+    }
+
+    private void CheckBiomeLoop(Assembly product)
+    {
+        var map = AccessTools.DeclaredMethod(AccessTools.TypeByName("AltBiomeWorldData"), "GenerateBiomePoints");
+        var match = AccessTools.DeclaredMethod(product.GetType("LoadTimeProfiler.LocalTerrain", true), "MatchesMap");
+        var code = PatchProcessor.GetOriginalInstructions(map);
+        Record("biome loop recognizes the game method", (bool)match.Invoke(null, new object[] { code }));
+        code[50] = new CodeInstruction(System.Reflection.Emit.OpCodes.Ldc_R4, 0.01f);
+        Record("biome loop rejects a changed threshold", !(bool)match.Invoke(null, new object[] { code }));
+    }
+
+    private void CheckObjectNames(Assembly product)
+    {
+        Type cache = product.GetType("LoadTimeProfiler.ObjectNameCache", true);
+        object scope = AccessTools.DeclaredField(cache, "_scope").GetValue(null);
+        Record("object names: startup cache installed", scope != null);
+        if (scope == null) return;
+        FieldInfo hits = AccessTools.DeclaredField(scope.GetType(), "Hits");
+        int before = (int)hits.GetValue(scope);
+        MethodInfo enter = AccessTools.DeclaredMethod(cache, "Enter");
+        MethodInfo exit = AccessTools.DeclaredMethod(cache, "Exit");
+        GameObject first = new GameObject("first");
+        GameObject second = new GameObject("second");
+        try
+        {
+            enter.Invoke(null, null);
+            try
+            {
+                Record("object names: identity and repeated reads", first.name == "first" && second.name == "second" &&
+                    first.name == "first" && (int)hits.GetValue(scope) > before);
+                enter.Invoke(null, null);
+                try
+                {
+                    first.transform.name = "via transform";
+                    Record("object names: component rename invalidates its GameObject", first.name == "via transform");
+                }
+                finally { exit.Invoke(null, null); }
+                first.name = "direct";
+                Record("object names: direct rename invalidates the cached name", first.name == "direct" && second.name == "second");
+            }
+            finally { exit.Invoke(null, null); }
+            int oldHits = (int)hits.GetValue(scope);
+            enter.Invoke(null, null);
+            try { Record("object names: outer exit drops all entries", first.name == "direct" && (int)hits.GetValue(scope) == oldHits); }
+            finally { exit.Invoke(null, null); }
+        }
+        finally
+        {
+            UnityEngine.Object.Destroy(first);
+            UnityEngine.Object.Destroy(second);
+        }
     }
 
     private IEnumerator CheckConfigManager(Assembly product)
@@ -391,9 +459,13 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 Equals(EntryProperty(statusEntry, "ReadOnly"), true) &&
                 ((string)EntryProperty(statusEntry, "Description")).Contains("Remove the overlapping patcher and restart") : !hasStatus);
         string[] names = { "General.ProfilingEnabled", "General.LocalizationCacheEnabled", "General.ConfigWriteCoalescingEnabled",
-            "General.ConfigAutoReloadEnabled", "General.LogFilteringEnabled", "General.LogOutputBackupEnabled", "General.TimeoutProtectionSeconds" };
-        Type[] types = { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(float) };
-        object[] defaults = { true, true, true, false, true, true, 120f };
+            "General.ConfigAutoReloadEnabled", "General.LogFilteringEnabled", "General.LogOutputBackupEnabled", "General.TimeoutProtectionSeconds",
+            "General.TypeLookupCacheEnabled", "General.HarmonyBatchingEnabled",
+            "General.ObjectNameCacheEnabled", "General.LocalSpawnAccelerationEnabled", "General.ModCallbackProfilingEnabled",
+            "General.LocalTerrainAccelerationEnabled" };
+        Type[] types = { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(float),
+            typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool) };
+        object[] defaults = { true, true, true, false, true, true, 120f, true, false, false, false, true, false };
         int expectedSettingCount = names.Length + (logFilteringEnabled ? loadedPlugins + (shutUpConflictFixture ? 1 : 0) : 0);
         Record("manager: collection has the expected startup and logging entries",
             settings.Count == expectedSettingCount);
@@ -1033,6 +1105,14 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             timeline.GetMethod("BeginConnection", flags).Invoke(null, new object[] { "fixture", false });
             try
             {
+                if (attempt == 0)
+                {
+                    // Enter just the profiler boundary, never the game's connect method.
+                    Type lifecycle = product.GetType("LoadTimeProfiler.LifecyclePatches", true);
+                    MethodInfo connect = AccessTools.Method("ZNet:ClientConnect");
+                    lifecycle.GetMethod("Enter", flags).Invoke(null, new object[] { connect, new object[0] });
+                    lifecycle.GetMethod("Exit", flags).Invoke(null, new object[] { connect, null });
+                }
                 work.GetMethod("BeginUpdates", flags).Invoke(null, null);
                 Record("temporary Update and LoadAsset hooks installed on attempt " + attempt,
                     Harmony.GetPatchInfo(update).Owners.Contains(owner) && Harmony.GetPatchInfo(asset).Owners.Contains(owner));
@@ -1053,7 +1133,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             string text = ReadSharedText(reportPath);
             string last = text.Substring(reportOffset);
             Record("cancelled sessions release timing hooks and isolate totals " + attempt,
-                !Harmony.HasAnyPatches(owner) && last.Contains("[Plugin Update]") == (attempt == 0) &&
+                !Harmony.HasAnyPatches(owner) && last.Contains("[connection]") == (attempt == 0) &&
+                !last.Contains("beforeSyncSeconds") && last.Contains("[Plugin Update]") == (attempt == 0) &&
                 (attempt != 0 || last.Contains(SmokePluginA.FriendlyName)));
         }
     }

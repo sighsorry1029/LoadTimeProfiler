@@ -104,9 +104,21 @@ internal sealed class ModSettings
         long revision = 0,
         bool configAutoReloadEnabled = false,
         bool logFilteringEnabled = true,
-        bool logOutputBackupEnabled = true)
+        bool logOutputBackupEnabled = true,
+        bool typeLookupCacheEnabled = true,
+        bool harmonyBatchingEnabled = false,
+        bool objectNameCacheEnabled = false,
+        bool localSpawnAccelerationEnabled = false,
+        bool modCallbackProfilingEnabled = true,
+        bool localTerrainAccelerationEnabled = false)
     {
         ProfilingEnabled = profilingEnabled;
+        ModCallbackProfilingEnabled = modCallbackProfilingEnabled;
+        TypeLookupCacheEnabled = typeLookupCacheEnabled;
+        HarmonyBatchingEnabled = harmonyBatchingEnabled;
+        ObjectNameCacheEnabled = objectNameCacheEnabled;
+        LocalSpawnAccelerationEnabled = localSpawnAccelerationEnabled;
+        LocalTerrainAccelerationEnabled = localTerrainAccelerationEnabled;
         LocalizationCacheEnabled = localizationCacheEnabled;
         ConfigWriteCoalescingEnabled = configWriteCoalescingEnabled;
         ConfigAutoReloadEnabled = configAutoReloadEnabled;
@@ -118,6 +130,12 @@ internal sealed class ModSettings
     }
 
     internal bool ProfilingEnabled { get; }
+    internal bool ModCallbackProfilingEnabled { get; }
+    internal bool TypeLookupCacheEnabled { get; }
+    internal bool HarmonyBatchingEnabled { get; }
+    internal bool ObjectNameCacheEnabled { get; }
+    internal bool LocalSpawnAccelerationEnabled { get; }
+    internal bool LocalTerrainAccelerationEnabled { get; }
     internal bool LocalizationCacheEnabled { get; }
     internal bool ConfigWriteCoalescingEnabled { get; }
     internal bool ConfigAutoReloadEnabled { get; }
@@ -130,6 +148,12 @@ internal sealed class ModSettings
     internal bool HasSameStartupValues(ModSettings other)
     {
         return ProfilingEnabled == other.ProfilingEnabled &&
+               ModCallbackProfilingEnabled == other.ModCallbackProfilingEnabled &&
+               TypeLookupCacheEnabled == other.TypeLookupCacheEnabled &&
+               HarmonyBatchingEnabled == other.HarmonyBatchingEnabled &&
+               ObjectNameCacheEnabled == other.ObjectNameCacheEnabled &&
+               LocalSpawnAccelerationEnabled == other.LocalSpawnAccelerationEnabled &&
+               LocalTerrainAccelerationEnabled == other.LocalTerrainAccelerationEnabled &&
                LocalizationCacheEnabled == other.LocalizationCacheEnabled &&
                ConfigWriteCoalescingEnabled == other.ConfigWriteCoalescingEnabled &&
                ConfigAutoReloadEnabled == other.ConfigAutoReloadEnabled &&
@@ -147,7 +171,9 @@ internal sealed class ModSettings
     {
         return new ModSettings(ProfilingEnabled, LocalizationCacheEnabled,
             ConfigWriteCoalescingEnabled, TimeoutProtectionSeconds, Logging, revision,
-            ConfigAutoReloadEnabled, LogFilteringEnabled, LogOutputBackupEnabled);
+            ConfigAutoReloadEnabled, LogFilteringEnabled, LogOutputBackupEnabled,
+            TypeLookupCacheEnabled, HarmonyBatchingEnabled, ObjectNameCacheEnabled, LocalSpawnAccelerationEnabled,
+            ModCallbackProfilingEnabled, LocalTerrainAccelerationEnabled);
     }
 }
 
@@ -200,6 +226,12 @@ internal sealed class ModConfiguration : IDisposable
         if (section == "General")
         {
             if (key == "ProfilingEnabled") return settings.ProfilingEnabled;
+            if (key == "ModCallbackProfilingEnabled") return settings.ModCallbackProfilingEnabled;
+            if (key == "TypeLookupCacheEnabled") return settings.TypeLookupCacheEnabled;
+            if (key == "HarmonyBatchingEnabled") return settings.HarmonyBatchingEnabled;
+            if (key == "ObjectNameCacheEnabled") return settings.ObjectNameCacheEnabled;
+            if (key == "LocalSpawnAccelerationEnabled") return settings.LocalSpawnAccelerationEnabled;
+            if (key == "LocalTerrainAccelerationEnabled") return settings.LocalTerrainAccelerationEnabled;
             if (key == "LocalizationCacheEnabled") return settings.LocalizationCacheEnabled;
             if (key == "ConfigWriteCoalescingEnabled") return settings.ConfigWriteCoalescingEnabled;
             if (key == "ConfigAutoReloadEnabled") return settings.ConfigAutoReloadEnabled;
@@ -376,10 +408,22 @@ internal sealed class ModConfiguration : IDisposable
         {
             ["ProfilingEnabled"] = (Flag(settings.ProfilingEnabled),
                 "# Record detailed loading times and observe 10 seconds after loading."),
+            ["ModCallbackProfilingEnabled"] = (Flag(settings.ModCallbackProfilingEnabled),
+                "# Time individual mod callbacks on ObjectDB.Awake and ZNetScene.Awake. Requires profiling. Restart required."),
+            ["TypeLookupCacheEnabled"] = (Flag(settings.TypeLookupCacheEnabled),
+                "# Index type names during startup and world loading. Restart required."),
+            ["HarmonyBatchingEnabled"] = (Flag(settings.HarmonyBatchingEnabled),
+                "# Experimental. Batch repeated Harmony builds and index member lookups during plugin loading. Restart required."),
+            ["ObjectNameCacheEnabled"] = (Flag(settings.ObjectNameCacheEnabled),
+                "# Experimental. Reuse GameObject names during synchronous loading work. Restart required."),
+            ["LocalSpawnAccelerationEnabled"] = (Flag(settings.LocalSpawnAccelerationEnabled),
+                "# Experimental. Shorten the first spawn wait in an existing local world once the area is ready. Restart required."),
+            ["LocalTerrainAccelerationEnabled"] = (Flag(settings.LocalTerrainAccelerationEnabled),
+                "# Experimental. Speed up private solo terrain generation and cache the last world's height and biome data. Restart required."),
             ["LocalizationCacheEnabled"] = (Flag(settings.LocalizationCacheEnabled),
                 "# Cache supported translations during startup."),
             ["ConfigWriteCoalescingEnabled"] = (Flag(settings.ConfigWriteCoalescingEnabled),
-                "# Batch automatic BepInEx config writes during startup. Explicit saves still run immediately."),
+                "# Batch automatic config writes during plugin loading and first menu setup. Explicit saves still run immediately."),
             ["ConfigAutoReloadEnabled"] = (Flag(settings.ConfigAutoReloadEnabled),
                 "# Reload other mods' BepInEx cfg files after local file edits. Restart required."),
             ["LogFilteringEnabled"] = (Flag(settings.LogFilteringEnabled),
@@ -638,7 +682,7 @@ internal sealed class ModConfiguration : IDisposable
         // An unreadable file may contain an explicit opt-out from saving extra copies.
         return new ModSettings(true, true, true, 120f,
             new LogPolicy(new Dictionary<string, LogGroups>(StringComparer.Ordinal), failOpen: unreadable),
-            logOutputBackupEnabled: !unreadable);
+            logOutputBackupEnabled: !unreadable, typeLookupCacheEnabled: !unreadable);
     }
 
     private void Poll(object? state)
@@ -797,8 +841,14 @@ internal sealed class ModConfiguration : IDisposable
         // uses fail-open logging; an invalid individual rule starts at normal defaults.
         previous ??= CreateFallback(unreadable: false);
         bool? profiling = null;
+        bool callbacks = previous.ModCallbackProfilingEnabled;
         bool? legacyMode = null;
         bool localization = previous.LocalizationCacheEnabled;
+        bool typeLookup = previous.TypeLookupCacheEnabled;
+        bool batching = previous.HarmonyBatchingEnabled;
+        bool names = previous.ObjectNameCacheEnabled;
+        bool spawn = previous.LocalSpawnAccelerationEnabled;
+        bool terrain = previous.LocalTerrainAccelerationEnabled;
         bool coalescing = previous.ConfigWriteCoalescingEnabled;
         bool autoReload = previous.ConfigAutoReloadEnabled;
         bool filtering = previous.LogFilteringEnabled;
@@ -877,7 +927,10 @@ internal sealed class ModConfiguration : IDisposable
                 else timeout = seconds;
                 continue;
             }
-            if (key != "ProfilingEnabled" && key != "LocalizationCacheEnabled" &&
+            if (key != "ProfilingEnabled" && key != "ModCallbackProfilingEnabled" && key != "LocalizationCacheEnabled" &&
+                key != "TypeLookupCacheEnabled" && key != "HarmonyBatchingEnabled" &&
+                key != "ObjectNameCacheEnabled" && key != "LocalSpawnAccelerationEnabled" &&
+                key != "LocalTerrainAccelerationEnabled" &&
                 key != "ConfigWriteCoalescingEnabled" && key != "ConfigAutoReloadEnabled" &&
                 key != "LogFilteringEnabled" && key != "LogOutputBackupEnabled") continue;
             if (!bool.TryParse(value, out bool enabled))
@@ -886,6 +939,12 @@ internal sealed class ModConfiguration : IDisposable
                 continue;
             }
             if (key == "ProfilingEnabled") profiling = enabled;
+            else if (key == "ModCallbackProfilingEnabled") callbacks = enabled;
+            else if (key == "TypeLookupCacheEnabled") typeLookup = enabled;
+            else if (key == "HarmonyBatchingEnabled") batching = enabled;
+            else if (key == "ObjectNameCacheEnabled") names = enabled;
+            else if (key == "LocalSpawnAccelerationEnabled") spawn = enabled;
+            else if (key == "LocalTerrainAccelerationEnabled") terrain = enabled;
             else if (key == "LocalizationCacheEnabled") localization = enabled;
             else if (key == "ConfigWriteCoalescingEnabled") coalescing = enabled;
             else if (key == "LogFilteringEnabled") filtering = enabled;
@@ -898,7 +957,9 @@ internal sealed class ModConfiguration : IDisposable
             "). Valid entries were applied; affected settings retain their current or default values.";
         return new ModSettings(profiling ?? legacyMode ?? previous.ProfilingEnabled, localization, coalescing, timeout,
             new LogPolicy(mods), configAutoReloadEnabled: autoReload, logFilteringEnabled: filtering,
-            logOutputBackupEnabled: logOutputBackup);
+            logOutputBackupEnabled: logOutputBackup, typeLookupCacheEnabled: typeLookup,
+            harmonyBatchingEnabled: batching, objectNameCacheEnabled: names, localSpawnAccelerationEnabled: spawn,
+            modCallbackProfilingEnabled: callbacks, localTerrainAccelerationEnabled: terrain);
     }
 
     private static bool TryParseGroups(string value, out LogGroups groups)

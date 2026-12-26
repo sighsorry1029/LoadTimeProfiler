@@ -87,7 +87,7 @@ internal static class TimelineProfiler
             Connection.AddMilestone(label, now);
         }
         Observation.Begin(ProfileSession.Connection, generation, now);
-        LoadingWorkProfiler.Begin(ProfileSession.Connection);
+        LoadingWorkProfiler.Begin(ProfileSession.Connection, now);
         return true;
     }
 

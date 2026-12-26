@@ -72,6 +72,9 @@ try {
         '[Stages]','  30.822045 s  78%  Plugin loading','',
         '[summary]','totalSeconds|39.659916','game|1.0.32','',
         '[chainloader]','pluginStartSetupSeconds|0.027943','',
+        '[harmony]','count|10','rebuilds|7','rebuildSeconds|0.143','queued|5','flushed|2','failed|0','',
+        '[harmonyBuild]','rebuildSeconds|elapsedSeconds|count|target','0.125|0.188|6|Hud.Void Update()','',
+        '[lifecycle]','inclusiveSeconds|count|name','1.123456|320|ObjectDB.UpdateRegisters','',
         '[work]','totalSeconds|count|plugin','0.000123|2|A\\B'
     )
     [IO.File]::WriteAllLines($debugLog, ($detail -replace '\|', [char]9))
@@ -95,6 +98,14 @@ try {
     $ranks = @(& $reader $standard -Section rankings)
     if ($ranks.Count -ne 4 -or $ranks[1].Name -cne 'A\tB' -or $ranks[2].Group -ne 'Plugin Start' -or
         $ranks[3].Session -ne 'Connection/1' -or $ranks[3].Seconds -ne 0.58) { throw 'Ranking parsing failed.' }
+    $summary = & $reader $debugLog -Section harmony
+    $build = & $reader $debugLog -Section harmonyBuild
+    $registers = & $reader $debugLog -Section lifecycle
+    if ($summary.queued -isnot [long] -or $summary.queued -ne 5 -or $summary.rebuilds -ne 7 -or
+        $summary.rebuildSeconds -ne 0.143 -or $summary.flushed -ne 2 -or $summary.failed -ne 0 -or
+        $build.target -ne 'Hud.Void Update()' -or $build.rebuildSeconds -ne 0.125 -or
+        $registers.name -ne 'ObjectDB.UpdateRegisters' -or $registers.count -ne 320 -or
+        $registers.inclusiveSeconds -ne 1.123456) { throw 'Build timing or register counts changed.' }
     $raw = & $reader $debugLog -Section work
     if ($raw.totalSeconds -ne 0.000123 -or $raw.plugin -cne 'A\B') { throw 'Debug detail parsing failed.' }
     # The branch label changed independently of the compiler configuration.
@@ -143,6 +154,21 @@ try {
     }
     if ($runs.Count -ne 3 -or $runs[0].Role -ne 'dedicated' -or $runs[0].TotalSeconds -ne 15.33 -or
         $runs[1].Build -ne 'Detailed' -or $runs[2].TotalMs -ne 111.1) { throw 'Mixed headerless and old logs failed.' }
+    [IO.File]::WriteAllLines($debugLog, (@(
+        'Report format: 2','Build: Detailed','[Connection #4]','Lobby to World    40.100000 s    remote',
+        'Update, asset and sync hook setup and removal: 0.024000 s',
+        '[ServerSync receive]','  1.333333 s   fixture',
+        '[World initialization]','  0.120000 s   Minimap.GenerateWorldMap',
+        '[connection]','beforeOtherSeconds|12.003000','saveHook|false','packets|5','',
+        '[configSync]','name|bytes|packets|receiveSeconds|saves|saveSeconds','fixture|3151265729|5|1.333333||'
+    ) -replace '\|', [char]9))
+    $join = & $reader $debugLog -Section connection
+    $sync = & $reader $debugLog -Section configSync
+    $ranking = @(& $reader $debugLog -Section rankings)
+    if ($join.Session -ne 'Connection/4' -or $join.saveHook -isnot [bool] -or $join.saveHook -or
+        $join.beforeOtherSeconds -ne 12.003 -or $sync.bytes -isnot [long] -or $sync.packets -ne 5 -or
+        $sync.receiveSeconds -ne 1.333333 -or $null -ne $sync.saves -or $ranking.Count -ne 2 -or
+        (& $reader $debugLog).HookSetupSeconds -ne 0.024) { throw 'Connection profile parsing failed.' }
     'Report reader tests passed.'
 } finally {
     [Threading.Thread]::CurrentThread.CurrentCulture = $original

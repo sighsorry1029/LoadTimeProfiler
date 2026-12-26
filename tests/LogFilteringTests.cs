@@ -252,6 +252,10 @@ internal static class LogFilteringTests
             Check(File.Exists(path), "The initial default file was not created.");
             string generated = File.ReadAllText(path);
             Check(generated.Contains("[General]") && generated.Contains("ProfilingEnabled = true") &&
+                generated.Contains("ModCallbackProfilingEnabled = true") &&
+                generated.Contains("TypeLookupCacheEnabled = true") && generated.Contains("HarmonyBatchingEnabled = false") &&
+                generated.Contains("ObjectNameCacheEnabled = false") && generated.Contains("LocalSpawnAccelerationEnabled = false") &&
+                generated.Contains("LocalTerrainAccelerationEnabled = false") &&
                 !generated.Contains("ProfilingMode") && !generated.Contains("JsonReportEnabled") && !generated.Contains("ObservationSeconds") &&
                 generated.Contains("ConfigAutoReloadEnabled = false") && generated.Contains("LogFilteringEnabled = true") &&
                 generated.Contains("LogOutputBackupEnabled = true") && generated.Contains("# Available log groups"),
@@ -269,6 +273,25 @@ internal static class LogFilteringTests
             object second = NewConfig(secondPath);
             try { Check(File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(secondPath)), "Default text depends on creation time or path."); }
             finally { DisposeConfig(second); }
+            UiSet(config, "SetSettingValue", "General", "HarmonyBatchingEnabled", true);
+            UiSet(config, "SetSettingValue", "General", "ModCallbackProfilingEnabled", false);
+            UiSet(config, "SetSettingValue", "General", "ObjectNameCacheEnabled", true);
+            UiSet(config, "SetSettingValue", "General", "LocalSpawnAccelerationEnabled", true);
+            UiSet(config, "SetSettingValue", "General", "LocalTerrainAccelerationEnabled", true);
+            UiSet(config, "SetSettingValue", "General", "TypeLookupCacheEnabled", false);
+            Check((bool)Value(Snapshot(config), "HarmonyBatchingEnabled") &&
+                  !(bool)Value(Snapshot(config), "ModCallbackProfilingEnabled") &&
+                  (bool)Value(Value(config, "StartupSettings"), "ModCallbackProfilingEnabled") &&
+                  (bool)Value(Snapshot(config), "ObjectNameCacheEnabled") &&
+                  (bool)Value(Snapshot(config), "LocalSpawnAccelerationEnabled") &&
+                  (bool)Value(Snapshot(config), "LocalTerrainAccelerationEnabled") &&
+                  !(bool)Value(Value(config, "StartupSettings"), "LocalTerrainAccelerationEnabled") &&
+                  !(bool)Value(Value(config, "StartupSettings"), "ObjectNameCacheEnabled") &&
+                  !(bool)Value(Value(config, "StartupSettings"), "LocalSpawnAccelerationEnabled") &&
+                  !(bool)Value(Snapshot(config), "TypeLookupCacheEnabled") &&
+                  !(bool)Value(Value(config, "StartupSettings"), "HarmonyBatchingEnabled") &&
+                  (bool)Value(Value(config, "StartupSettings"), "TypeLookupCacheEnabled"),
+                "A UI edit changed the running startup acceleration policy.");
             File.WriteAllText(path, Config().Replace("\n\n[Logging.Mods]\n", ""));
             Reload(config);
             Check(Equals(Invoke(config, "GetModLogGroups", "new.mod"), Groups(3)), "An omitted optional mod section changed defaults.");

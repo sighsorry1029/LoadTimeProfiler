@@ -69,9 +69,21 @@ internal static class ConfigManagerIntegration
 
             AddSetting("General", "ProfilingEnabled", "Record detailed loading times and observe 10 seconds after loading. " +
                 "Disabling timing leaves other settings in effect. Restart required.", typeof(bool), true);
+            AddSetting("General", "ModCallbackProfilingEnabled", "Time individual mod callbacks on ObjectDB.Awake and ZNetScene.Awake. " +
+                "Turn off to reduce first-load overhead while keeping other timings. Requires profiling. Restart required.", typeof(bool), true);
+            AddSetting("General", "TypeLookupCacheEnabled", "Index type names during startup and world loading. Restart required.",
+                typeof(bool), true);
+            AddSetting("General", "HarmonyBatchingEnabled", "Experimental. Batch repeated Harmony builds and index member lookups during plugin loading. Restart required.",
+                typeof(bool), false);
+            AddSetting("General", "ObjectNameCacheEnabled", "Experimental. Reuse GameObject names during synchronous loading work. Restart required.",
+                typeof(bool), false);
+            AddSetting("General", "LocalSpawnAccelerationEnabled", "Experimental. Shorten the first spawn wait in an existing local world once the area is ready. Restart required.",
+                typeof(bool), false);
+            AddSetting("General", "LocalTerrainAccelerationEnabled", "Experimental. Speed up private solo terrain generation and cache the last world's height and biome data. Restart required.",
+                typeof(bool), false);
             AddSetting("General", "LocalizationCacheEnabled", "Cache supported localization work. Restart required.",
                 typeof(bool), true);
-            AddSetting("General", "ConfigWriteCoalescingEnabled", "Coalesce automatic config writes during startup. Restart required.",
+            AddSetting("General", "ConfigWriteCoalescingEnabled", "Batch automatic config writes during plugin loading and first menu setup. Restart required.",
                 typeof(bool), true);
             AddSetting("General", "ConfigAutoReloadEnabled", "Automatically reload other mods' BepInEx cfg files after local file edits. " +
                 "Each mod determines whether changed values take effect during play and whether they synchronize to clients. " +

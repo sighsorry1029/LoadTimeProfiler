@@ -56,6 +56,12 @@
       <HintPath>$(CorlibPath)\assembly_valheim.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="assembly_utils">
+      <HintPath>$(CorlibPath)\assembly_utils.dll</HintPath>
+      <!-- Resolve the IsZoneLoaded overload without importing Valheim's global Timer type. -->
+      <Aliases>ValheimUtils</Aliases>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="assembly_guiutils">
       <HintPath>$(CorlibPath)\assembly_guiutils.dll</HintPath>
       <Private>False</Private>
@@ -92,12 +98,20 @@
     <Compile Include="RuntimeHookInstaller.cs" />
     <Compile Include="ChainloaderProfiler.cs" />
     <Compile Include="LoadingWorkProfiler.cs" />
+    <Compile Include="ConnectionProfiler.cs" />
     <Compile Include="LifecyclePhaseProfiler.cs" />
     <Compile Include="Observation.cs" />
     <Compile Include="ReferenceProbes.cs" />
     <Compile Include="LifecyclePatches.cs" />
     <Compile Include="DeepLobbyAttributionProfiler.cs" />
     <Compile Include="StartupAcceleration.cs" />
+    <Compile Include="TypeLookupCache.cs" />
+    <Compile Include="ObjectNameCache.cs" />
+    <Compile Include="LocalSpawn.cs" />
+    <Compile Include="LocalTerrain.cs" />
+    <Compile Include="HarmonyBuilds.cs" />
+    <Compile Include="MemberLookupCache.cs" />
+    <Compile Include="ConfigListenerIndex.cs" />
     <Compile Include="LocalizationAcceleration.cs" />
     <Compile Include="LocalizationAdapterRegistry.cs" />
     <Compile Include="LocalizationAdapters.cs" />

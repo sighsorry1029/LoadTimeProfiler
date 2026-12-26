@@ -62,12 +62,13 @@ internal static class RuntimeHookInstaller
             bool profiling = LoadTimeProfilerPatcher.ProfilingEnabled;
             bool localization =
                 LoadTimeProfilerPatcher.LocalizationCacheEnabled;
-            if (!profiling && !localization)
+            if (!LoadTimeProfilerPatcher.RuntimeInstrumentationNeeded)
             {
                 return;
             }
 
-            TryPatchPluginConstruction(profiling);
+            bool needsBoundary = profiling || LoadTimeProfilerPatcher.HarmonyBatchingEnabled;
+            if (needsBoundary || localization) TryPatchPluginConstruction(needsBoundary);
 
             PatchLifecycleTargets(
                 startupCompletionOnly: !profiling);
@@ -100,7 +101,7 @@ internal static class RuntimeHookInstaller
     }
 
     private static bool TryPatchPluginConstruction(
-        bool profiling)
+        bool needsBoundary)
     {
         try
         {
@@ -113,7 +114,7 @@ internal static class RuntimeHookInstaller
                 throw new MissingMethodException(typeof(GameObject).FullName, nameof(GameObject.AddComponent));
             }
 
-            if (profiling)
+            if (needsBoundary)
             {
                 Harmony.Patch(
                     target,
@@ -153,7 +154,7 @@ internal static class RuntimeHookInstaller
         HarmonyMethod finalizer;
         try
         {
-            if (!startupCompletionOnly)
+            if (!startupCompletionOnly || LoadTimeProfilerPatcher.LoadingHooksEnabled)
             {
                 prefix = Highest(
                     typeof(LoadTimeProfilerLifecyclePatch),
@@ -171,7 +172,8 @@ internal static class RuntimeHookInstaller
         foreach (MethodBase target in LifecyclePatches.GetTargets())
         {
             if (startupCompletionOnly &&
-                !LifecyclePatches.IsStartupCompletionTarget(target))
+                !LifecyclePatches.IsStartupCompletionTarget(target) &&
+                !LifecyclePatches.IsLoadingBoundary(target))
             {
                 continue;
             }

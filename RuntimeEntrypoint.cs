@@ -58,6 +58,7 @@ public static class RuntimeEntrypoint
             }
 
             _chainloaderStarted = true;
+            StartupAcceleration.BeginLoadHooks();
         }
         catch (Exception ex)
         {
@@ -86,6 +87,7 @@ public static class RuntimeEntrypoint
 
     public static void AfterChainloaderStart()
     {
+        HarmonyBuilds.End();
         if (!LoadTimeProfilerPatcher.AnyStartupFeatureEnabled)
         {
             ConfigAutoReload.Start();

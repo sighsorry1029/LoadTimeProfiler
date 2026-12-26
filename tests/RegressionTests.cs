@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Serialization;
 using BepInEx.Configuration;
 using HarmonyLib;
+using HarmonyLib.Public.Patching;
 
 // Runs production methods through reflection to avoid adding a test API to the mod.
 // Unity objects are never constructed, rendered, or passed to native engine methods.
@@ -46,10 +47,17 @@ internal static class RegressionTests
         Run("recursive deep scope preserves outer callback", () => AssertNestedScope(DeepTarget));
         Run("mismatched tracked exit still clears corrupt scope", MismatchedDeepScope);
         Run("direct entry, duplicate entry, failure and retry", EntryBoundaries);
+        Run("ServerSync receive, nested work, exceptions and reconnect", ConnectionSync);
         Run("second units and display precision", TimingUnits);
         Run("bounded rankings and latest totals preserve earlier reports", HeaderAndRanking);
         Run("tabular reports and stale work", WorkReports);
         Run("temporary PatchAll timing preserves other owners", PatchAllTiming);
+        Run("loading type index respects Harmony fallback, late loads and teardown", TypeLookupTests.Run);
+        Run("class patches, immediate calls, state and unpatch", BatchTiming);
+        Run("first build deferral, inline guard and superseding failures", FirstBuild);
+        Run("menu config writes, reload and exception boundaries", MenuBindTests.Run);
+        Run("local spawn changes only the guarded logout wait and preserves other owners", LocalSpawnRules);
+        Run("local terrain preserves distance order and rejects unfamiliar game code", LocalTerrainRules);
         Run("single log retention leaves old sidecars untouched", Retention);
         Run("disk log backup skips missing, empty, disabled and append-only logs", BackupDiskSettings);
         Run("disk log backup keeps 20 complete copies in the BepInEx root and preserves other logs", BackupRetention);
@@ -81,6 +89,85 @@ internal static class RegressionTests
         {
             failures++;
             System.Console.WriteLine("FAIL " + name + ": " + ex.GetBaseException());
+        }
+    }
+
+    private static void LocalSpawnRules()
+    {
+        const string name = "LocalSpawn";
+        var scopeType = T(name).GetNestedType("Scope", Any);
+        var scope = Activator.CreateInstance(scopeType, true);
+        var target = (MethodInfo)scopeType.GetField("Target", Any).GetValue(scope);
+        var original = PatchProcessor.GetOriginalInstructions(target);
+        var guards = Enumerable.Range(0, 4).Select(i => new PatchInfo()).ToArray();
+        var hook = new HarmonyMethod(M(T(name), "Rewrite"));
+        guards[0].transpilers = new[] { new Patch(hook, 0, "sighsorry.LoadTimeProfiler.local-spawn") };
+        scopeType.GetField("Guards", Any).SetValue(scope, guards);
+        Set(name, "_scope", scope);
+        try
+        {
+            List<CodeInstruction> Rewrite(List<CodeInstruction> code) =>
+                ((IEnumerable<CodeInstruction>)Call(name, "Rewrite", code)).ToList();
+            var result = Rewrite(original);
+            Check(result.Count == original.Count + 6 && result.Count(c => c.Calls(M(T(name), "Duration"))) == 1 &&
+                  result.Skip(33).SequenceEqual(original.Skip(27)), "Bed or readiness branches changed");
+            var changed = original.ToList();
+            changed[30] = new CodeInstruction(OpCodes.Nop);
+            Check(Rewrite(changed).SequenceEqual(changed), "Unexpected area check was accelerated");
+            guards[1].postfixes = new[] { new Patch(hook, 0, "foreign") };
+            Check(Rewrite(original).SequenceEqual(original), "Foreign terrain probe was invoked early");
+            var zone = new PatchInfo();
+            Check((bool)Call(name, "CanLoadZones", (object)new[] { zone }), "Clean zone path was refused");
+            zone.prefixes = guards[1].postfixes;
+            Check(!(bool)Call(name, "CanLoadZones", (object)new[] { zone }), "Foreign zone patch was ignored");
+            guards[1].postfixes = Array.Empty<Patch>();
+            guards[0].transpilers = new[] { new Patch(hook, 0, "foreign") };
+            Check(Rewrite(original).SequenceEqual(original), "Unexpected transpiler owner accepted");
+            foreach (var wait in new[] { (1f, 8f, true), (5f, 8f, false), (6f, 10f, true), (9f, 8f, true), (float.NaN, 8f, true) })
+                Check(!(bool)Call(name, "CanProbe", wait.Item1, wait.Item2, wait.Item3, 2f), "Ineligible wait accepted");
+            Check((bool)Call(name, "CanProbe", 3f, 8f, true, 2f), "First local wait never eligible");
+        }
+        finally { Set(name, "_scope", null); }
+    }
+
+    private static void LocalTerrainRules()
+    {
+        const string name = "LocalTerrain";
+        var original = M(typeof(WorldGenerator), "FindClosest");
+        var search = PatchProcessor.GetOriginalInstructions(original);
+        Check((bool)Call(name, "MatchesSearch", search), "The game's lake comparison was not recognized");
+        search[21] = new CodeInstruction(OpCodes.Bgt_Un_S);
+        Check(!(bool)Call(name, "MatchesSearch", search), "A changed tie policy was accepted");
+        // The World parameter depends on default interface methods. Check that IL
+        // in the game's Mono runtime (UnitySmokeProbe), outside .NET Framework.
+        Check((bool)Call(name, "WorkerDependency", M(typeof(WorldGenerator), "GetRiverWeight")) &&
+              !(bool)Call(name, "WorkerDependency", M(typeof(WorldGenerator), "Pregenerate")),
+            "Worker dependency checks do not separate setup from height calculation");
+
+        var gen = FormatterServices.GetUninitializedObject(typeof(WorldGenerator));
+        var random = new Random(731);
+        var origin = new UnityEngine.Vector2(0f, 0f);
+        var points = new List<UnityEngine.Vector2>();
+        void Compare(UnityEngine.Vector2 center)
+        {
+            int expected = (int)original.Invoke(gen, new object[] { points, center, 800f });
+            int actual = (int)Call(name, "Nearest", points, center, 800f);
+            Check(actual == expected, "Nearest lake changed from " + expected + " to " + actual);
+        }
+        Compare(origin);
+        points.Add(origin);
+        points.Add(new UnityEngine.Vector2(0.000001f, 0f));
+        points.Add(new UnityEngine.Vector2(800f, 0f));
+        Compare(origin);
+        points.Add(new UnityEngine.Vector2(-500f, 0f));
+        points.Add(new UnityEngine.Vector2(0f, 500f));
+        Compare(origin);
+        for (int iteration = 0; iteration < 500; iteration++)
+        {
+            points.Clear();
+            for (int i = 0; i <= iteration; i++)
+                points.Add(new UnityEngine.Vector2(random.Next(-10500, 10500), random.Next(-10500, 10500)));
+            Compare(new UnityEngine.Vector2(random.Next(-10500, 10500), random.Next(-10500, 10500)));
         }
     }
 
@@ -241,6 +328,66 @@ internal static class RegressionTests
         Check(ActiveConnection() == 0, "Off started a session");
     }
 
+    private static void ConnectionSync()
+    {
+        Feature("ProfilingEnabled", true);
+        Call("ProfilerLog", "Initialize");
+        string log = (string)T("ProfilerLog").GetProperty("FilePath", Any).GetValue(null);
+        MethodBase Target(Type type, string name) => type.GetMethod(name, Any);
+        void Enter(MethodBase method) => Call("LifecyclePatches", "Enter", method, Array.Empty<object>());
+        void Exit(MethodBase method) => Call("LifecyclePatches", "Exit", method, null);
+        var rpc = Target(typeof(ServerSync.ConfigSync), "RPC_FromServerConfigSync");
+        var peer = Target(typeof(ZNet), "RPC_PeerInfo");
+        var sync = new ServerSync.ConfigSync(new ConfigFile(Path.Combine(scratch, "sync.cfg"), false));
+        var package = new ZPackage(new byte[] { 1, 2, 3, 4 });
+        try
+        {
+            Call("TimelineProfiler", "BeginConnection", "fixture", true);
+            var connect = Target(typeof(ZNet), "ClientConnect");
+            Check(Harmony.GetPatchInfo(rpc)?.Owners.Contains("sighsorry.LoadTimeProfiler.loading-work") != true,
+                "sync hook active before a remote join");
+            Enter(connect);
+            Exit(connect);
+            Check(Harmony.GetPatchInfo(rpc)?.Owners.Contains("sighsorry.LoadTimeProfiler.loading-work") == true,
+                "merged ServerSync receive hook missing");
+            var connected = Target(typeof(ZNet), "OnNewConnection");
+            Enter(connected);
+            Exit(connected);
+            sync.Receive(package);
+            sync.Receive(package);
+            Check(package.GetPos() == 0, "profiler consumed package data");
+            Enter(peer);
+            sync.Receive(package);
+            Exit(peer);
+            var expected = new InvalidOperationException("fixture");
+            sync.Error = expected;
+            try { sync.Receive(package); throw new Exception("receive exception was suppressed"); }
+            catch (InvalidOperationException ex) when (ex == expected) { }
+            var request = Target(typeof(Game), "RequestRespawn");
+            Enter(request);
+            Exit(request);
+            Call("TimelineProfiler", "CancelConnection", "first");
+            Check(!Harmony.HasAnyPatches("sighsorry.LoadTimeProfiler.loading-work"), "temporary hooks leaked");
+            Call("TimelineProfiler", "BeginConnection", "retry", true);
+            Enter(connect);
+            Exit(connect);
+            Call("TimelineProfiler", "CancelConnection", "second");
+        }
+        finally
+        {
+            Call("TimelineProfiler", "CancelConnection", "cleanup");
+            Call("ProfilerLog", "DisposeWriter");
+        }
+        string text = File.ReadAllText(log);
+        var rows = text.Split('\n').Where(l => l.StartsWith("fixture.sync\t")).Select(l => l.Split('\t')).ToArray();
+        Check(rows.Length == 3 && rows.Any(r => r[2] == "beforePeerInfo" && r[3] == "2" && r[4] == "8" &&
+            r[7] == "2" && r[9] == "2") && rows.Any(r => r[2] == "insidePeerInfo") &&
+            rows.Any(r => r[2] == "afterPeerInfo" && r[11] == "1"), "phase, counts or failures incorrect: " + string.Join(";", rows.Select(r => string.Join(",", r))));
+        string retry = text.Substring(text.LastIndexOf("[connection]", StringComparison.Ordinal));
+        Check(text.Contains("beforeOtherSeconds\t") && text.Contains("afterSyncSeconds\t") &&
+              retry.Contains("packets\t0") && !retry.Contains("peerInfoSeconds"), "markers leaked or fabricated");
+    }
+
     private static void WorkReports()
     {
         Feature("ProfilingEnabled", true);
@@ -295,6 +442,148 @@ internal static class RegressionTests
     {
         _foreignCalls++;
         return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BatchTarget() => 17;
+    private static void BatchPrefix(out int __state) => __state = 21;
+    private static void BatchPostfix(int __state, ref int __result) => __result += __state;
+
+    // Only PatchAll(Type) opts into unannotated classes. Assembly discovery in the
+    // other fixtures must not install this patch on its own.
+    private static int _batchCalls;
+    private static class BatchClass
+    {
+        private static MethodBase TargetMethod() => typeof(RegressionTests).GetMethod(nameof(BatchTarget), Any);
+        private static void Postfix() => ++_batchCalls;
+    }
+
+    private static void FirstBuild()
+    {
+        var method = typeof(GameCamera).GetMethod("LateUpdate", Any);
+        var info = new PatchInfo();
+        var hook = new Patch(new HarmonyMethod(typeof(RegressionTests), nameof(BatchPrefix)), 0, "test");
+        bool Queue() => (bool)Call("HarmonyBuilds", "TryQueue", method, info);
+        Call("HarmonyBuilds", "Begin", false, true);
+        try
+        {
+            lock (Field("HarmonyBuilds", "_locker"))
+            {
+                int protects = 0;
+                var guard = new Action<MethodBase, RuntimeMethodHandle>((m, h) =>
+                {
+                    Check(m == method && h.Equals(method.MethodHandle), "unexpected inlining guard target");
+                    ++protects;
+                });
+                info.prefixes = new[] { hook };
+                Set("HarmonyBuilds", "_preventInlining", guard);
+                Check(!Queue(), "first build deferred outside plugin initialization");
+                Set("HarmonyBuilds", "_pluginDepth", 1);
+                info.transpilers = new[] { hook };
+                Check(!Queue() && protects == 0, "first IL registration was delayed");
+                info.transpilers = Array.Empty<Patch>();
+                Set("HarmonyBuilds", "_preventInlining", null);
+                Check(!Queue(), "first build delayed without a supported runtime");
+                Set("HarmonyBuilds", "_preventInlining", guard);
+                Check(Queue() && protects == 1, "first simple registration did not use the guard");
+                info.postfixes = new[] { hook };
+                Check(Queue() && protects == 1, "additional registration repeated the guard");
+                info.prefixes = Array.Empty<Patch>();
+                Check(!Queue(), "pending registration removal did not force a build");
+                object[] args = { method, null };
+                Call("HarmonyBuilds", "Before", args);
+                Call("HarmonyBuilds", "After", method, info, null, new Exception("test failure"), args[1]);
+                Check(!(bool)Field("HarmonyBuilds", "_batch") && (int)Field("HarmonyBuilds", "_failures") == 1,
+                    "a failed synchronous replacement hid pending work");
+            }
+        }
+        finally
+        {
+            ((HashSet<MethodBase>)Field("HarmonyBuilds", "Pending")).Remove(method);
+            Call("HarmonyBuilds", "End");
+        }
+    }
+
+    private static void BatchTiming()
+    {
+        var method = typeof(RegressionTests).GetMethod(nameof(BatchTarget), Any);
+        var owner = new Harmony("test.batch.direct");
+        var classes = new Harmony("test.batch.class");
+        var wrapper = typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions").GetMethod("UpdateWrapper", Any);
+        try
+        {
+            Check((bool)Call("HarmonyBuilds", "Eligible", typeof(FejdStartup).GetMethod("Start", Any)) &&
+                (bool)Call("HarmonyBuilds", "Eligible", typeof(ZNet).GetMethod("Awake", Any)) &&
+                !(bool)Call("HarmonyBuilds", "Eligible", method), "unexpected callback selection");
+            Call("HarmonyBuilds", "Begin", true, true);
+            Check((bool)Field("HarmonyBuilds", "_batch"), "class routing not installed");
+            var replacement = owner.Patch(method, new HarmonyMethod(typeof(RegressionTests), nameof(BatchPrefix)),
+                new HarmonyMethod(typeof(RegressionTests), nameof(BatchPostfix)));
+            Check(replacement != null && BatchTarget() == 38, "manual patch was delayed or state changed");
+            // Simulate a previously detoured game method in a plugin construction window.
+            var built = (IDictionary)Field("HarmonyBuilds", "Snapshots");
+            void Seed()
+            {
+                Set("HarmonyBuilds", "_pluginDepth", 1);
+                built[method] = Activator.CreateInstance(built.GetType().GetGenericArguments()[1], Any, null,
+                    new object[] { method.ToPatchInfo() }, null);
+            }
+            Seed();
+            _batchCalls = 0;
+            // A direct PatchAll(Type) call in this fixture can be inlined before Begin installs its hooks.
+            var all = typeof(Harmony).GetMethod("PatchAll", new[] { typeof(Type) });
+            all.Invoke(classes, new object[] { typeof(BatchClass) });
+            Check((int)Field("HarmonyBuilds", "_queued") == 1 && BatchTarget() == 38 && _batchCalls == 0,
+                "class job not queued");
+            classes.Unpatch(method, HarmonyPatchType.All, classes.Id);
+            Check(BatchTarget() == 38 && ((HashSet<MethodBase>)Field("HarmonyBuilds", "Pending")).Count == 0,
+                "unpatch did not supersede pending build");
+            Seed();
+            all.Invoke(classes, new object[] { typeof(BatchClass) });
+            Call("HarmonyBuilds", "LeavePlugin", false);
+            Check((int)Field("HarmonyBuilds", "_flushed") == 1, "plugin did not flush before loader end");
+            Call("HarmonyBuilds", "End");
+            Call("HarmonyBuilds", "End");
+            Check(BatchTarget() == 38 && _batchCalls == 1 && (int)Field("HarmonyBuilds", "_flushed") == 1, "flush lost state or duplicated job");
+            Check(Harmony.GetPatchInfo(wrapper)?.Owners.Contains("sighsorry.LoadTimeProfiler.builds") != true,
+                "wrapper hook still installed");
+            var timing = ((IDictionary)Field("HarmonyBuilds", "Timings"))[method];
+            Check(timing != null && (int)timing.GetType().GetField("Count", Any).GetValue(timing) == 3,
+                "wrapper timing included deferred jobs or missed a rebuild");
+            Call("HarmonyBuilds", "Begin", false, true);
+            Seed();
+            // Simulate a direct class processor called by an outer PatchAll's prepare method.
+            Set("HarmonyBuilds", "_patchAllDepth", 1);
+            Set("HarmonyBuilds", "_classDepth", 1);
+            var nested = classes.CreateClassProcessor(typeof(BatchClass), true).Patch();
+            Check(nested.Count == 1 && nested[0] != null && (int)Field("HarmonyBuilds", "_queued") == 0,
+                "nested class processor lost its replacement");
+            Call("HarmonyBuilds", "End");
+            classes.Unpatch(method, HarmonyPatchType.All, classes.Id);
+            Call("HarmonyBuilds", "Begin", false, true);
+            Seed();
+            all.Invoke(classes, new object[] { typeof(BatchClass) });
+            var build = (Func<MethodBase, PatchInfo, MethodInfo>)Field("HarmonyBuilds", "_build");
+            int attempts = 0;
+            Set("HarmonyBuilds", "_build", new Func<MethodBase, PatchInfo, MethodInfo>((target, info) =>
+            {
+                if (++attempts == 1) throw new InvalidOperationException("test transient build error");
+                return build(target, info);
+            }));
+            try { Call("HarmonyBuilds", "LeavePlugin", false); }
+            finally { Set("HarmonyBuilds", "_build", build); }
+            _batchCalls = 0;
+            Check(attempts == 2 && !(bool)Field("HarmonyBuilds", "_batch") &&
+                  (int)Field("HarmonyBuilds", "_recovered") == 1 && (int)Field("HarmonyBuilds", "_failures") == 0 &&
+                  BatchTarget() == 38 && _batchCalls == 1, "transient failure did not recover once with live state");
+            Call("HarmonyBuilds", "End");
+        }
+        finally
+        {
+            Call("HarmonyBuilds", "End");
+            classes.Unpatch(method, HarmonyPatchType.All, classes.Id);
+            owner.Unpatch(method, HarmonyPatchType.All, owner.Id);
+        }
     }
 
     private static void PatchAllTiming()
@@ -597,4 +886,27 @@ internal static class RegressionTests
         public Dictionary<string, string> Localizations = new Dictionary<string, string>();
     }
     [MethodImpl(MethodImplOptions.NoInlining)] private static void CallbackFixture() { }
+}
+
+namespace ServerSync
+{
+    internal sealed class ConfigSync
+    {
+        public readonly string Name = "fixture.sync";
+        private readonly ConfigFile config;
+        public Exception Error;
+        public ConfigSync(ConfigFile config) => this.config = config;
+        public void Receive(ZPackage package) => RPC_FromServerConfigSync(null, package);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void RPC_FromServerConfigSync(ZRpc rpc, ZPackage package)
+        {
+            ReadConfigsFromPackage(package);
+            if (Error != null) throw Error;
+            config.Save();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private int ReadConfigsFromPackage(ZPackage package) => package.Size();
+    }
 }

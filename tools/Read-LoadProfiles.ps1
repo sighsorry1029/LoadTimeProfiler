@@ -15,11 +15,11 @@ Detail columns retain the original units (milliseconds in format 1, seconds in f
 param(
     [Parameter(Mandatory, Position=0)][string[]]$Path,
     [ValidateSet('stages','rankings','summary','observation','chainloader','deepSetup','work','pluginVersion',
-                 'deepPlugin','plugin','lifecycle','milestone','workDropped','logging')]
+                 'deepPlugin','plugin','lifecycle','milestone','workDropped','logging','connection','configSync','harmony','harmonyBuild')]
     [string]$Section
 )
 
-$vertical = 'summary','observation','chainloader','deepSetup'
+$vertical = 'summary','observation','chainloader','deepSetup','connection','harmony'
 $escapes = @{ '\' = '\'; t = [char]9; r = [char]13; n = [char]10 }
 function Read-Field([string]$name, [string]$value) {
     if ($value.Length -eq 0) { return $null }
@@ -27,10 +27,11 @@ function Read-Field([string]$name, [string]$value) {
         $number = 0.0
         if ([double]::TryParse($value, [Globalization.NumberStyles]::Float,
                 [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { return $number }
-    } elseif ($name -in 'count','frames','installed','existing','skipped','failed','revision','revisionEnd') {
+    } elseif ($name -in 'count','frames','installed','existing','skipped','failed','revision','revisionEnd','queued','flushed','rebuilds',
+            'hookErrors','receiveHooks','parseHooks','packets','bytes','parses','saves','exceptions') {
         $count = 0L
         if ([long]::TryParse($value, [ref]$count)) { return $count }
-    } elseif ($name -in 'detailsCurrent','configChanged','localizationConfigured','coalescingConfigured') {
+    } elseif ($name -in 'detailsCurrent','configChanged','localizationConfigured','coalescingConfigured','saveHook') {
         $flag = $false
         if ([bool]::TryParse($value, [ref]$flag)) { return $flag }
     } else {
@@ -48,7 +49,7 @@ function Get-Milliseconds($fields, [string]$name) {
 }
 
 $rankings = 'Plugin initialization','Plugin Start','Mod callbacks','Plugin Update','AssetBundle.LoadAsset',
-    'After ready Plugin Update','After ready AssetBundle.LoadAsset'
+    'After ready Plugin Update','After ready AssetBundle.LoadAsset','World initialization','ServerSync receive'
 $duration = '(?<below><)?(?<time>[0-9]+(?:\.[0-9]+)?)\s+s'
 $title = "^\s*(?<profile>Start to Lobby|Lobby to World|Server Startup)\s+$duration\s+(?<role>\S+)(?:\s+(?<status>\S+))?\s*$"
 foreach ($file in Get-ChildItem -Path $Path -File) {
@@ -86,7 +87,7 @@ foreach ($file in Get-ChildItem -Path $Path -File) {
             continue
         }
         if (!$format) { continue }
-        if ($text -match "^Update and asset hook setup and removal: $duration$" -and $sessions[$key]['summary']) {
+        if ($text -match "^Update(?: and asset|, asset and sync) hook setup and removal: $duration$" -and $sessions[$key]['summary']) {
             $field = if ($Matches['below']) { 'HookSetupBelowSeconds' } else { 'HookSetupSeconds' }
             $sessions[$key]['summary'][$field] = [double]$Matches.time
             continue

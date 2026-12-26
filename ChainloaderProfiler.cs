@@ -142,6 +142,7 @@ internal static class ChainloaderProfiler
         rows.Fields("chainloader", ("beforeSeconds", preChainloaderMilliseconds), ("elapsedSeconds", chainloaderMilliseconds),
             ("otherSeconds", chainloaderRemainder), ("pluginStartSetupSeconds", startSetupMilliseconds));
 
+        HarmonyBuilds.AppendReport(rows);
         rows.Table("plugin", "elapsedSeconds", "count", "firstSeconds", "maxSeconds", "phase", "name", "guid");
         var timings = initializations.Select(t => (Timing: t, Phase: "construction"))
             .Concat(starts.Select(t => (Timing: t, Phase: "Start")));
@@ -344,10 +345,19 @@ internal static class LoadTimeProfilerPluginInitializationPatch
         ObserveLocalizationPlugin(__instance, componentType);
     }
 
-    internal static void Prefix(GameObject __instance, Type componentType, out ChainloaderProfiler.PluginInitializationState? __state)
+    internal struct Boundary
     {
+        internal ChainloaderProfiler.PluginInitializationState? Timing;
+        internal bool Batch;
+    }
+
+    internal static void Prefix(GameObject __instance, Type componentType, out Boundary __state)
+    {
+        __state = default;
+        __state.Batch = HarmonyBuilds.EnterPlugin(__instance, componentType);
         ObserveLocalizationPlugin(__instance, componentType);
-        __state = ChainloaderProfiler.BeginPlugin(__instance, componentType);
+        if (LoadTimeProfilerPatcher.ProfilingEnabled)
+            __state.Timing = ChainloaderProfiler.BeginPlugin(__instance, componentType);
     }
 
     private static void ObserveLocalizationPlugin(
@@ -368,14 +378,15 @@ internal static class LoadTimeProfilerPluginInitializationPatch
         }
     }
 
-    internal static void Postfix(ChainloaderProfiler.PluginInitializationState? __state)
+    internal static void Postfix(Boundary __state)
     {
-        ChainloaderProfiler.CompletePlugin(__state);
+        ChainloaderProfiler.CompletePlugin(__state.Timing);
     }
 
-    internal static Exception? Finalizer(ChainloaderProfiler.PluginInitializationState? __state, Exception? __exception)
+    internal static Exception? Finalizer(Boundary __state, Exception? __exception)
     {
-        ChainloaderProfiler.CompletePlugin(__state);
+        if (__state.Batch) HarmonyBuilds.LeavePlugin(__exception != null);
+        ChainloaderProfiler.CompletePlugin(__state.Timing);
         return __exception;
     }
 }

@@ -36,16 +36,54 @@ internal static class LifecyclePatches
             : target.CompletesStartup;
     }
 
+    private static bool UsesNames(string label) => label is "FejdStartup.SetupObjectDB" or
+        "ObjectDB.Awake" or "ObjectDB.UpdateRegisters" or "ZNetScene.Awake" or "Game.SpawnPlayer";
+
+    private static bool UsesTerrain(string label) => label is "WorldGenerator.Initialize" or "ZNet.Start";
+
+    internal static bool IsLoadingBoundary(MethodBase method) =>
+        LoadTimeProfilerPatcher.LoadingHooksEnabled && TargetsByMethod.TryGetValue(method, out LifecycleTarget target) &&
+        (LoadTimeProfilerPatcher.ObjectNameCacheEnabled && UsesNames(target.Label) ||
+         LoadTimeProfilerPatcher.LocalTerrainAccelerationEnabled && UsesTerrain(target.Label) ||
+         !LoadTimeProfilerPatcher.IsDedicatedServer && (target.BeginsConnection || target.CompletesConnection ||
+          target.AbortsConnection || target.ObservesConnectionLogout || target.Label == "FejdStartup.Awake"));
+
+    private static void EndWorldLoading(bool spawned = false)
+    {
+        TypeLookupCache.FinishWorld(spawned);
+        ObjectNameCache.End(worldOnly: true);
+        if (LoadTimeProfilerPatcher.LocalSpawnAccelerationEnabled) LocalSpawn.End();
+    }
+
     internal static void Enter(
         MethodBase method,
         object[] arguments)
     {
-        if (!LoadTimeProfilerPatcher.ProfilingEnabled || !TargetsByMethod.TryGetValue(method, out LifecycleTarget target))
+        if (!TargetsByMethod.TryGetValue(method, out LifecycleTarget target))
         {
             return;
         }
 
         bool dedicatedServer = LoadTimeProfilerPatcher.IsDedicatedServer;
+        if (!dedicatedServer && LoadTimeProfilerPatcher.LoadingHooksEnabled)
+        {
+            if (LoadTimeProfilerPatcher.LocalTerrainAccelerationEnabled)
+            {
+                if (target.Label == "WorldGenerator.Initialize" && arguments.Length == 1 && arguments[0] is World world)
+                    LocalTerrain.BeginLakes(world);
+                else if (target.Label == "ZNet.Start") LocalTerrain.BeginMap();
+            }
+            if (target.BeginsConnection)
+            {
+                if (LoadTimeProfilerPatcher.TypeLookupCacheEnabled) TypeLookupCache.Begin(world: true);
+                if (LoadTimeProfilerPatcher.ObjectNameCacheEnabled) ObjectNameCache.Begin(world: true);
+                if (LoadTimeProfilerPatcher.LocalSpawnAccelerationEnabled) LocalSpawn.Begin();
+            }
+            if (target.ObservesConnectionLogout || target.Label == "FejdStartup.Awake")
+                EndWorldLoading();
+        }
+        if (LoadTimeProfilerPatcher.ObjectNameCacheEnabled && UsesNames(target.Label)) ObjectNameCache.Enter();
+        if (!LoadTimeProfilerPatcher.ProfilingEnabled) return;
         // Automation can enter LoadMainScene directly. Never reset a running
         // normal transition or install its instrumentation twice.
         bool started = !dedicatedServer && target.BeginsConnection &&
@@ -77,6 +115,10 @@ internal static class LifecyclePatches
             TimelineProfiler.MarkConnection(target.Label);
         }
 
+        if (target.Label == "ZNet.ClientConnect")
+            LoadingWorkProfiler.For(ProfileSession.Connection)?.BeginClientSync();
+        LoadingWorkProfiler.ActiveConnection?.Mark(target.Label);
+
         if (started)
         {
             DeepLobbyAttributionProfiler.PrepareForActiveSession(method);
@@ -103,6 +145,11 @@ internal static class LifecyclePatches
         bool completesStartup =
             !dedicatedServer && target.CompletesStartup ||
             dedicatedServer && target.DedicatedStartupCompletion;
+        if (LoadTimeProfilerPatcher.LocalTerrainAccelerationEnabled && UsesTerrain(target.Label)) LocalTerrain.End();
+        if (LoadTimeProfilerPatcher.ObjectNameCacheEnabled && UsesNames(target.Label)) ObjectNameCache.Exit();
+        if (!dedicatedServer && (target.CompletesConnection || target.AbortsConnection ||
+                                 (target.BeginsConnection || target.ConnectionMilestone) && exception != null))
+            EndWorldLoading(spawned: target.CompletesConnection && exception == null);
         if (!LoadTimeProfilerPatcher.ProfilingEnabled)
         {
             if (completesStartup)
@@ -115,6 +162,8 @@ internal static class LifecyclePatches
 
         DeepLobbyAttributionProfiler.EndTarget(method);
         LifecyclePhaseProfiler.EndTarget(method);
+        if (target.Label == "ZNet.RPC_PeerInfo")
+            LoadingWorkProfiler.ActiveConnection?.Mark("ZNet.RPC_PeerInfo returned");
 
         if (completesStartup)
         {
@@ -194,6 +243,8 @@ internal static class LifecyclePatches
         Add(targets, typeof(ZNet), "Awake", "ZNet.Awake", connection: true);
         Add(targets, typeof(ZNetScene), "Awake", "ZNetScene.Awake", connection: true);
         Add(targets, typeof(ObjectDB), "Awake", "ObjectDB.Awake", connection: true);
+        // Repeated work inside other milestones. Do not split the timeline on each call.
+        Add(targets, typeof(ObjectDB), "UpdateRegisters", "ObjectDB.UpdateRegisters", signature: Type.EmptyTypes);
         Add(targets, typeof(Game), "Start", "Game.Start", connection: true);
         Add(targets, typeof(ZoneSystem), "Start", "ZoneSystem.Start", connection: true);
         Add(targets, typeof(DungeonDB), "Start", "DungeonDB.Start", connection: true);
@@ -216,6 +267,17 @@ internal static class LifecyclePatches
             observesConnectionLogout: true);
         Add(targets, typeof(Game), nameof(Game.RequestRespawn), "Game.RequestRespawn", connection: true);
         Add(targets, typeof(Game), "SpawnPlayer", "Game.SpawnPlayer", connection: true, completesConnection: true);
+
+        // Include these in lifecycle timing without subdividing the existing Stages.
+        Add(targets, typeof(ZNet), "RPC_ClientHandshake", "ZNet.RPC_ClientHandshake",
+            signature: new[] { typeof(ZRpc), typeof(bool), typeof(string) });
+        Add(targets, typeof(ZNet), "SendPeerInfo", "ZNet.SendPeerInfo",
+            signature: new[] { typeof(ZRpc), typeof(string) });
+        Add(targets, typeof(WorldGenerator), "Initialize", "WorldGenerator.Initialize", signature: new[] { typeof(World) });
+        Add(targets, typeof(Minimap), "GenerateWorldMap", "Minimap.GenerateWorldMap", signature: Type.EmptyTypes);
+        Add(targets, typeof(Minimap), "LoadMapData", "Minimap.LoadMapData", signature: Type.EmptyTypes);
+        Add(targets, typeof(Minimap), "TryLoadMinimapTextureData", "Minimap.TryLoadMinimapTextureData",
+            signature: new[] { typeof(int) });
 
         return targets;
     }
@@ -245,9 +307,10 @@ internal static class LifecyclePatches
         bool completesConnection = false,
         bool observesConnectionLogout = false,
         bool marksFailureDecisionFallback = false,
-        bool abortsConnection = false)
+        bool abortsConnection = false,
+        Type[]? signature = null)
     {
-        MethodBase? method = AccessTools.Method(type, methodName);
+        MethodBase? method = AccessTools.Method(type, methodName, signature);
         if (method == null)
         {
             ProfilerLog.WriteLine("Target warning: could not find " + type.FullName + "." + methodName + ".");

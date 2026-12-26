@@ -10,7 +10,7 @@ using HarmonyLib;
 
 namespace LoadTimeProfiler;
 
-// All three attribution boundaries run on the Unity thread. A background load must
+// All attribution boundaries run on the Unity thread. A background load must
 // never inherit a plugin that happens to be running on the main thread.
 internal sealed class LoadingWorkProfiler
 {
@@ -37,11 +37,15 @@ internal sealed class LoadingWorkProfiler
     internal static LoadingWorkProfiler? For(ProfileSession session) =>
         _current?._session == session ? _current : null;
 
-    internal static void Begin(ProfileSession session)
+    private double _started;
+    private ConnectionProfiler? _connection;
+    internal static ConnectionProfiler? ActiveConnection => _current is { _detached: false } ? _current._connection : null;
+
+    internal static void Begin(ProfileSession session, double started = 0)
     {
         if (!LoadTimeProfilerPatcher.ProfilingEnabled) return;
         _current?.Stop();
-        var window = new LoadingWorkProfiler(session);
+        var window = new LoadingWorkProfiler(session) { _started = started };
         _current = window;
         long start = Stopwatch.GetTimestamp();
         try
@@ -58,6 +62,24 @@ internal sealed class LoadingWorkProfiler
             ProfilerLog.WriteWarning("Synchronous asset timing unavailable: " + ex.Message);
         }
         window._hookTicks += Stopwatch.GetTimestamp() - start;
+    }
+
+    // Hosts also run OnNewConnection and PeerInfo when accepting another player.
+    // Only the outbound client reaches ClientConnect before RPC registration.
+    internal void BeginClientSync()
+    {
+        if (_connection != null || _detached) return;
+        _connection = new ConnectionProfiler(_started);
+        long start = Stopwatch.GetTimestamp();
+        try { _connection.Install(this); }
+        catch (Exception ex)
+        {
+            _connection.HookErrors++;
+            ProfilerLog.WriteWarning("Connection timing incomplete: " + ex.Message);
+        }
+        long elapsed = Stopwatch.GetTimestamp() - start;
+        _connection.SetupMs = Ms(elapsed);
+        _hookTicks += elapsed;
     }
 
     internal static void BeginUpdates()
@@ -113,11 +135,12 @@ internal sealed class LoadingWorkProfiler
         Detach();
     }
 
-    private void Install(MethodInfo target, string prefix, string finalizer)
+    internal void Install(MethodInfo target, string prefix, string finalizer, Type? probe = null)
     {
         _targets.Add(target);
-        Hooks.Patch(target, prefix: new HarmonyMethod(typeof(LoadingWorkProfiler), prefix),
-            finalizer: new HarmonyMethod(typeof(LoadingWorkProfiler), finalizer));
+        probe ??= typeof(LoadingWorkProfiler);
+        Hooks.Patch(target, prefix: new HarmonyMethod(probe, prefix),
+            finalizer: new HarmonyMethod(probe, finalizer));
     }
 
     internal void Stop()
@@ -265,8 +288,10 @@ internal sealed class LoadingWorkProfiler
     internal void AppendReport(ProfileRows rows)
     {
         rows.Line("");
-        rows.Line($"Update and asset hook setup and removal: {ProfileRows.Time(Ms(_hookTicks))}");
-        if (_expired) rows.Line("Update and asset timing stopped after five minutes of world loading.");
+        string hooks = _connection == null ? "Update and asset" : "Update, asset and sync";
+        rows.Line($"{hooks} hook setup and removal: {ProfileRows.Time(Ms(_hookTicks))}");
+        _connection?.AppendReport(rows);
+        if (_expired) rows.Line($"{hooks} timing stopped after five minutes of world loading.");
         if (_afterReady != null)
             rows.Line($"After server ready ({_readyFrames} frames): {ProfileRows.Time(Ms(_readyTicks))}    longest interval {ProfileRows.Time(Ms(_longestGap))}");
         AppendRankings(rows, _loading.Values, "");
