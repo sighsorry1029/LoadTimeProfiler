@@ -67,26 +67,13 @@ internal static class ConfigManagerIntegration
                     () => configuration.GetSettingValue(section, key),
                     value => configuration.SetSettingValue(section, key, value));
 
-            AddSetting("General", "ProfilingEnabled", "Record startup and world loading times. " +
-                "Disabling timing leaves other settings in effect. Restart required.", typeof(bool), true);
-            AddSetting("General", "DetailedProfilingEnabled", "Add diagnostic tables to the same report and observe 10 seconds after loading. " +
-                "Extra measurements can slow loading. Requires ProfilingEnabled. Restart required.", typeof(bool), false);
-            AddSetting("General", "ModCallbackProfilingEnabled", "Time individual mod callbacks on ObjectDB.Awake and ZNetScene.Awake. " +
-                "Turn off to reduce first-load overhead while keeping other timings. Requires profiling. Restart required.", typeof(bool), true);
-            AddSetting("General", "TypeLookupCacheEnabled", "Index type names during startup and world loading. Restart required.",
-                typeof(bool), true);
-            AddSetting("General", "HarmonyBatchingEnabled", "Experimental. Batch repeated Harmony builds and index member lookups during plugin loading. Restart required.",
-                typeof(bool), false);
-            AddSetting("General", "ObjectNameCacheEnabled", "Experimental. Reuse GameObject names during synchronous loading work. Restart required.",
-                typeof(bool), false);
-            AddSetting("General", "LocalSpawnAccelerationEnabled", "Experimental. Shorten the first spawn wait in an existing local world once the area is ready. Restart required.",
-                typeof(bool), false);
-            AddSetting("General", "LocalTerrainAccelerationEnabled", "Experimental. Speed up private solo terrain generation and cache the last world's height and biome data. Restart required.",
-                typeof(bool), false);
-            AddSetting("General", "LocalizationCacheEnabled", "Cache supported localization work. Restart required.",
-                typeof(bool), true);
-            AddSetting("General", "ConfigWriteCoalescingEnabled", "Batch automatic config writes during plugin loading and first menu setup. Restart required.",
-                typeof(bool), true);
+            AddSetting("General", "Profiling", "Off disables timing. Basic records loading stages and plugin timings. " +
+                "Standard adds mod callbacks. Detailed adds diagnostic tables and 10 seconds of follow-up to the same log. " +
+                "Extra measurements can slow loading. Restart required.", typeof(ProfilingMode), ProfilingMode.Standard);
+            AddSetting("General", "ExperimentalOptimizations", "All four are enabled by default. Harmony Batching defers eligible patch builds " +
+                "unless StartupAccelerator is loaded. Object Names caches names during registration and spawning. " +
+                "Local Spawn and Local Terrain speed up private solo worlds. Local Terrain caches data for the last world. " +
+                "Restart required.", typeof(ExperimentalOptimizations), ModSettings.DefaultOptimizations);
             AddSetting("General", "ConfigAutoReloadEnabled", "Automatically reload other mods' BepInEx cfg files after local file edits. " +
                 "Each mod determines whether changed values take effect during play and whether they synchronize to clients. " +
                 "Does not control LoadTimeProfiler's live logging settings. Restart required.", typeof(bool), false);
@@ -98,7 +85,7 @@ internal static class ConfigManagerIntegration
                 "Turning this off keeps existing backups. Restart required.", typeof(bool), true);
             AddSetting("General", "TimeoutProtectionSeconds", "Minimum supported connection timeout in seconds. " +
                 "Applies locally on clients, hosts and dedicated servers; not synchronized. " +
-                "Use 0 to disable this protection. Longer original timeouts remain. Restart required.", typeof(float), 120f);
+                "Use 0 to disable. TimeoutLimit takes precedence. Longer original timeouts remain. Restart required.", typeof(float), 120f);
             string? conflict = LogFiltering.ConflictName;
             string? conflictDescription = conflict == null ? null :
                 "LoadTimeProfiler's logging filter is disabled because " + conflict + " is loaded. " +

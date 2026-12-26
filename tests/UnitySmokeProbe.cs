@@ -31,10 +31,17 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
     private string resultPath;
     private string configPath;
     private Type patcherType;
-    private bool startupFeaturesEnabled;
-    private bool profilingEnabled;
-    private bool detailedRequested;
-    private bool DetailedEnabled { get { return profilingEnabled && detailedRequested; } }
+    private string profiling;
+    private bool ProfilingEnabled { get { return profiling != "Off"; } }
+    private bool DetailedEnabled { get { return profiling == "Detailed"; } }
+    private bool CallbacksEnabled { get { return profiling == "Standard" || DetailedEnabled; } }
+    private string NextProfiling { get { return ProfilingEnabled ? "Off" : "Detailed"; } }
+    private const string AllExperiments = "HarmonyBatching, ObjectNames, LocalSpawn, LocalTerrain";
+    private bool experimentsEnabled;
+    private bool dedicated;
+    private bool LocalExperimentsEnabled { get { return experimentsEnabled && !dedicated; } }
+    private bool timeoutEnabled;
+    private string NextExperiments { get { return experimentsEnabled ? "None" : "ObjectNames"; } }
     private bool configAutoReloadEnabled;
     private bool shutUpConflictFixture;
     private bool logFilteringEnabled;
@@ -103,7 +110,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             throw new InvalidOperationException("BepInEx paths escaped the isolated smoke root.");
 
         if (SmokeDedicatedGuard.Failure != null) throw new InvalidOperationException("Dedicated runtime isolation guard failed.", SmokeDedicatedGuard.Failure);
-        bool dedicated = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_DEDICATED") == "enabled";
+        dedicated = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_DEDICATED") == "enabled";
         results.Add(dedicated
             ? "MODE=actual-dedicated-runtime (probe guards prevent platform login, network and world startup; not full server gameplay)"
             : "MODE=headless-client (not a dedicated-server executable)");
@@ -120,9 +127,9 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         }
         results.Add("BEPINEX_ROOT=" + Paths.BepInExRootPath);
         results.Add("UNITY_VERSION=" + Application.unityVersion);
-        startupFeaturesEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_STARTUP") != "disabled";
-        profilingEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_PROFILING") == "enabled";
-        detailedRequested = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_DETAIL") == "enabled";
+        profiling = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_PROFILING");
+        experimentsEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_EXPERIMENTS") == AllExperiments;
+        timeoutEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_TIMEOUT") == "120";
         configAutoReloadEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_AUTO_RELOAD") == "enabled";
         logFilteringEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_LOG_FILTER") == "enabled";
         logOutputBackupEnabled = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_BACKUP") == "enabled";
@@ -134,8 +141,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             File.ReadAllText(saved[0]) == "previous smoke session");
         results.Add("LOG_FILTERING=" + logFilteringEnabled);
         shutUpConflictFixture = Environment.GetEnvironmentVariable("LOADTIMEPROFILER_SMOKE_SHUTUP_FIXTURE") == "enabled";
-        results.Add("STARTUP_FEATURES=" + (startupFeaturesEnabled ? "enabled" : "disabled"));
-        results.Add("PROFILING=" + (!profilingEnabled ? "off" : DetailedEnabled ? "detailed" : "standard"));
+        results.Add("EXPERIMENTS=" + (experimentsEnabled ? AllExperiments : "None"));
+        results.Add("PROFILING=" + profiling);
         results.Add("CONFIG_AUTO_RELOAD=" + (configAutoReloadEnabled ? "enabled" : "disabled"));
         results.Add("SHUTUP_CONFLICT=" + (shutUpConflictFixture ? "no-op assembly identity fixture, not original ShutUp execution" : "none"));
         configPath = Path.Combine(Paths.ConfigPath, "sighsorry.LoadTimeProfiler.cfg");
@@ -144,8 +151,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         patcherType = product.GetType("LoadTimeProfiler.LoadTimeProfilerPatcher", true);
         CheckInstallation(product);
         CheckStartupFlags("initial");
-        if (startupFeaturesEnabled) CheckObjectNames(product);
-        if (startupFeaturesEnabled) CheckBiomeLoop(product);
+        if (experimentsEnabled) CheckObjectNames(product);
+        if (!dedicated) CheckBiomeLoop(product);
 
         PluginInfo fixtureA;
         PluginInfo fixtureB;
@@ -174,7 +181,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         Application.logMessageReceivedThreaded += OnUnityLog;
         yield return new WaitForSecondsRealtime(0.25f);
 
-        if (profilingEnabled)
+        if (ProfilingEnabled)
         {
             float deadline = Time.realtimeSinceStartup + 20f;
             do
@@ -203,26 +210,32 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         {
             // Without a report there is no wait for FejdStartup.Start above.
             // The name hooks legitimately target UnityEngine.Object until its return.
-            if (startupFeaturesEnabled)
+            if (experimentsEnabled)
             {
                 FieldInfo scope = AccessTools.DeclaredField(product.GetType("LoadTimeProfiler.ObjectNameCache", true), "_scope");
+                // The server guard prevents ZNet.OnGenerationFinished from ever running.
+                // Exercise its cleanup explicitly before checking that Unity hooks are gone.
+                if (dedicated)
+                    AccessTools.DeclaredMethod(product.GetType("LoadTimeProfiler.StartupAcceleration", true),
+                        "EndStartupScope").Invoke(null, null);
                 float deadline = Time.realtimeSinceStartup + 20f;
                 while (scope.GetValue(null) != null && Time.realtimeSinceStartup < deadline)
                     yield return new WaitForSecondsRealtime(0.25f);
-                Record("object names: startup scope ends with profiling disabled", scope.GetValue(null) == null);
+                Record(dedicated ? "object names: explicit server startup cleanup releases the cache" :
+                    "object names: startup scope ends with profiling disabled", scope.GetValue(null) == null);
             }
             Record("disabled profiling creates no text or JSON report", NoReports());
         }
         var start = AccessTools.DeclaredMethod(typeof(UnitySmokeProbe), "Start");
         Record("per-plugin Start instrumentation follows the effective detail level",
             (Harmony.GetPatchInfo(start)?.Owners.Contains("sighsorry.LoadTimeProfiler.plugin-start") == true) == DetailedEnabled);
-        if (startupFeaturesEnabled) CheckOriginalGameCsvAndTimeout();
-        CheckRuntimeHooks(profilingEnabled, "ZNet:ClientConnect", "ZNet:RPC_PeerInfo");
-        // Object name caching still needs this loading boundary with timing off.
-        CheckRuntimeHooks(startupFeaturesEnabled || DetailedEnabled, "ObjectDB:UpdateRegisters");
-        // Terrain acceleration is off in this fixture, so only detailed profiling needs Initialize.
+        if (timeoutEnabled) CheckOriginalGameCsvAndTimeout();
+        CheckRuntimeHooks(ProfilingEnabled, "ZNet:ClientConnect", "ZNet:RPC_PeerInfo");
+        // ObjectNames and LocalTerrain need these boundaries even with timing off.
+        CheckRuntimeHooks(experimentsEnabled || DetailedEnabled, "ObjectDB:UpdateRegisters");
+        CheckRuntimeHooks(LocalExperimentsEnabled || DetailedEnabled, "WorldGenerator:Initialize");
         CheckRuntimeHooks(DetailedEnabled, "ZNet:RPC_ClientHandshake", "ZNet:SendPeerInfo",
-            "WorldGenerator:Initialize", "Minimap:GenerateWorldMap", "Minimap:LoadMapData",
+            "Minimap:GenerateWorldMap", "Minimap:LoadMapData",
             "Minimap:TryLoadMinimapTextureData");
         Record("temporary timing hooks absent outside loading",
             !Harmony.HasAnyPatches("sighsorry.LoadTimeProfiler.loading-work"));
@@ -243,7 +256,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             if (groups == 0)
             {
                 // Ownership must remain installed after profiling finishes and
-                // when all startup features were disabled from the beginning.
+                // when profiling and experimental options were disabled at boot.
                 GameObject lateObject = new GameObject("LoadTimeProfiler late fixture");
                 try
                 {
@@ -274,9 +287,9 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         CheckNoUnityLoggingPatches("after_all_group_combinations");
         string finalConfig = File.ReadAllText(configPath);
         Record("timer preserves next-launch settings and saved policy for an unloaded GUID",
-            ReadConfigValue(finalConfig, "General", "ProfilingEnabled") == (profilingEnabled ? "false" : "true") &&
-            ReadConfigValue(finalConfig, "General", "DetailedProfilingEnabled") == (detailedRequested ? "false" : "true") &&
-            ReadConfigValue(finalConfig, "General", "TimeoutProtectionSeconds") == (startupFeaturesEnabled ? "0" : "120") &&
+            ReadConfigValue(finalConfig, "General", "Profiling") == NextProfiling &&
+            ReadConfigValue(finalConfig, "General", "ExperimentalOptimizations") == NextExperiments &&
+            ReadConfigValue(finalConfig, "General", "TimeoutProtectionSeconds") == (timeoutEnabled ? "0" : "120") &&
             ReadConfigValue(finalConfig, "Logging.Mods", SmokeEarlyLogs.UnloadedGuid) == "None");
 
         if (!string.IsNullOrEmpty(managerAssemblyPath)) yield return CheckConfigManager(product);
@@ -342,13 +355,15 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             }
         }
         Record("one public preloader patcher entry point", entries == 1);
-        string text = File.ReadAllText(configPath);
+        string text = File.ReadAllText(configPath).Replace("\r\n", "\n");
         HashSet<string> sections = new HashSet<string>(StringComparer.Ordinal);
         string section = "";
         string previousLine = "";
         Dictionary<string, string> descriptions = new Dictionary<string, string>(StringComparer.Ordinal);
-        int groupHeaders = 0;
-        StringBuilder groupHelp = new StringBuilder();
+        var savedGuids = new HashSet<string>(StringComparer.Ordinal);
+        bool uniqueGuids = true;
+        int generalEntries = 0;
+        int generalComments = 0;
         foreach (string raw in text.Split('\n'))
         {
             string line = raw.Trim();
@@ -357,53 +372,61 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 section = line.Substring(1, line.Length - 2);
                 sections.Add(section);
             }
-            else if (section == "General" && previousLine.StartsWith("# ", StringComparison.Ordinal) &&
-                     !line.StartsWith("#", StringComparison.Ordinal))
+            else if (section == "General")
             {
                 int equals = line.IndexOf('=');
-                if (equals > 0) descriptions[line.Substring(0, equals).Trim()] = previousLine;
+                if (line.StartsWith("#", StringComparison.Ordinal)) generalComments++;
+                else if (equals > 0)
+                {
+                    generalEntries++;
+                    if (previousLine.StartsWith("# ", StringComparison.Ordinal))
+                        descriptions[line.Substring(0, equals).Trim()] = previousLine;
+                }
             }
-            else if (section == "Logging.Mods" && line.StartsWith("#", StringComparison.Ordinal) &&
-                     !line.StartsWith("# Mod:", StringComparison.Ordinal))
+            else if (section == "Logging.Mods" && !line.StartsWith("#", StringComparison.Ordinal))
             {
-                if (line.StartsWith("# Available log groups", StringComparison.Ordinal)) groupHeaders++;
-                groupHelp.AppendLine(line);
+                int equals = line.IndexOf('=');
+                if (equals > 0) uniqueGuids &= savedGuids.Add(line.Substring(0, equals).Trim());
             }
             previousLine = line;
         }
+        // The runner deliberately leaves these default-valued keys out of the existing cfg.
+        var expectedComments = new HashSet<string>(StringComparer.Ordinal) { "TimeoutProtectionSeconds" };
+        if (profiling == "Standard") expectedComments.Add("Profiling");
+        if (experimentsEnabled) expectedComments.Add("ExperimentalOptimizations");
+        if (logFilteringEnabled) expectedComments.Add("LogFilteringEnabled");
+        if (logOutputBackupEnabled) expectedComments.Add("LogOutputBackupEnabled");
+        string note;
+        Record("startup adds help only for missing General keys and keeps the user's timeout comment",
+            generalEntries == 6 && generalComments == expectedComments.Count && expectedComments.SetEquals(descriptions.Keys) &&
+            descriptions.TryGetValue("TimeoutProtectionSeconds", out note) && note == "# Keep my timeout note");
         string backupHelp;
-        Record("startup describes every General setting and explains local backup retention",
-            descriptions.Count == 14 && descriptions.TryGetValue("LogOutputBackupEnabled", out backupHelp) &&
-            backupHelp.Contains("20") && backupHelp.Contains("LogOutput.log") && backupHelp.Contains("BepInEx/") &&
-            backupHelp.Contains("client") && backupHelp.Contains("server"));
-        string help = groupHelp.ToString();
-        Record("startup documents all log groups and None once in Logging.Mods",
-            groupHeaders == 1 && help.Contains("Errors") && help.Contains("Warnings") &&
-            help.Contains("Information") && help.Contains("Debug") && help.Contains("None"));
+        if (logOutputBackupEnabled)
+            Record("the added backup key explains local retention",
+                descriptions.TryGetValue("LogOutputBackupEnabled", out backupHelp) &&
+                backupHelp.Contains("20") && backupHelp.Contains("LogOutput.log") && backupHelp.Contains("BepInEx/") &&
+                backupHelp.Contains("client") && backupHelp.Contains("server"));
+        Record(experimentsEnabled ? "missing experimental settings default to all four options" : "explicit None survives startup",
+            ReadConfigValue(text, "General", "ExperimentalOptimizations") == (experimentsEnabled ? AllExperiments : "None"));
         Record("GUID cfg uses exactly General and Logging.Mods with the current startup keys",
             sections.SetEquals(new[] { "General", "Logging.Mods" }) &&
             ReadConfigValue(text, "General", "LogFilteringEnabled") == (logFilteringEnabled ? "true" : "false") &&
             ReadConfigValue(text, "General", "LogOutputBackupEnabled") == (logOutputBackupEnabled ? "true" : "false") &&
-            ReadConfigValue(text, "General", "ProfilingEnabled") == (profilingEnabled ? "true" : "false") &&
-            ReadConfigValue(text, "General", "DetailedProfilingEnabled") == (detailedRequested ? "true" : "false") &&
-            ReadConfigValue(text, "General", "ModCallbackProfilingEnabled") == "true" &&
-            ReadConfigValue(text, "General", "TypeLookupCacheEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
-            ReadConfigValue(text, "General", "HarmonyBatchingEnabled") == "false" &&
-            ReadConfigValue(text, "General", "ObjectNameCacheEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
-            ReadConfigValue(text, "General", "LocalSpawnAccelerationEnabled") == "false" &&
-            ReadConfigValue(text, "General", "LocalTerrainAccelerationEnabled") == "false" &&
-            ReadConfigValue(text, "General", "LocalizationCacheEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
-            ReadConfigValue(text, "General", "ConfigWriteCoalescingEnabled") == (startupFeaturesEnabled ? "true" : "false") &&
+            ReadConfigValue(text, "General", "Profiling") == profiling &&
             ReadConfigValue(text, "General", "ConfigAutoReloadEnabled") == (configAutoReloadEnabled ? "true" : "false") &&
-            ReadConfigValue(text, "General", "TimeoutProtectionSeconds") == (startupFeaturesEnabled ? "120" : "0"));
-        // The runner supplies two same-name plugins and an unloaded override.
-        // The probe itself has no saved row when its constructor and Awake run.
+            ReadConfigValue(text, "General", "TimeoutProtectionSeconds") == (timeoutEnabled ? "120" : "0"));
+        string originalRows = "[Logging.Mods]\n# Mod: User label for B\n" +
+            SmokePluginB.Guid + " = " + GroupsText(15) + "\n" + SmokeEarlyLogs.UnloadedGuid + " = None\n" +
+            SmokePluginA.Guid + " = " + GroupsText(3) + "\n# End of saved overrides\n";
+        Record("existing Logging.Mods keeps custom and missing labels, row order and comments without a new legend",
+            uniqueGuids && text.StartsWith(originalRows, StringComparison.Ordinal) && !text.Contains("# Available log groups") &&
+            !text.Contains("# Mod: " + SmokePluginA.FriendlyName));
         if (PassThrough)
             Record("inactive filtering skips automatic plugin entries",
-                ReadConfigValue(text, "Logging.Mods", Info.Metadata.GUID) == null && !text.Contains("# Mod: "));
+                savedGuids.Count == 3 && text.StartsWith(originalRows + "\n[General]\n", StringComparison.Ordinal));
         else
-            Record("startup adds the probe's name and default groups without a UI edit",
-                text.Replace("\r\n", "\n").Contains("# Mod: " + Info.Metadata.Name + "\n" + Info.Metadata.GUID + " = ") &&
+            Record("startup appends the missing probe label and default groups inside Logging.Mods",
+                text.IndexOf("# Mod: " + Info.Metadata.Name + "\n" + Info.Metadata.GUID + " = ", StringComparison.Ordinal) >= originalRows.Length &&
                 ReadConfigValue(text, "Logging.Mods", Info.Metadata.GUID) == GroupsText(3));
         Record("startup preserves distinct saved groups and the unloaded GUID",
             ReadConfigValue(text, "Logging.Mods", SmokePluginA.Guid) == GroupsText(3) &&
@@ -497,14 +520,22 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                 Equals(EntryGet(statusEntry), "Disabled: ShutUp is loaded.") &&
                 Equals(EntryProperty(statusEntry, "ReadOnly"), true) &&
                 ((string)EntryProperty(statusEntry, "Description")).Contains("Remove the overlapping patcher and restart") : !hasStatus);
-        string[] names = { "General.ProfilingEnabled", "General.LocalizationCacheEnabled", "General.ConfigWriteCoalescingEnabled",
-            "General.ConfigAutoReloadEnabled", "General.LogFilteringEnabled", "General.LogOutputBackupEnabled", "General.TimeoutProtectionSeconds",
-            "General.TypeLookupCacheEnabled", "General.HarmonyBatchingEnabled",
-            "General.ObjectNameCacheEnabled", "General.LocalSpawnAccelerationEnabled", "General.ModCallbackProfilingEnabled",
-            "General.LocalTerrainAccelerationEnabled", "General.DetailedProfilingEnabled" };
-        Type[] types = { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(float),
-            typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool) };
-        object[] defaults = { true, true, true, false, true, true, 120f, true, false, false, false, true, false, false };
+        Type modeType = product.GetType("LoadTimeProfiler.ProfilingMode", true);
+        Type optionsType = product.GetType("LoadTimeProfiler.ExperimentalOptimizations", true);
+        Record("manager: profiling is a single choice and experimental options are four independent flags",
+            modeType.IsPublic && modeType.IsEnum && !modeType.IsDefined(typeof(FlagsAttribute), false) &&
+            string.Join(",", Enum.GetNames(modeType)) == "Off,Basic,Standard,Detailed" &&
+            optionsType.IsPublic && optionsType.IsEnum && optionsType.IsDefined(typeof(FlagsAttribute), false) &&
+            string.Join(",", Enum.GetNames(optionsType)) == "None,HarmonyBatching,ObjectNames,LocalSpawn,LocalTerrain" &&
+            Convert.ToInt32(Enum.Parse(optionsType, "None")) == 0 &&
+            Convert.ToInt32(Enum.Parse(optionsType, "HarmonyBatching")) == 1 &&
+            Convert.ToInt32(Enum.Parse(optionsType, "ObjectNames")) == 2 &&
+            Convert.ToInt32(Enum.Parse(optionsType, "LocalSpawn")) == 4 &&
+            Convert.ToInt32(Enum.Parse(optionsType, "LocalTerrain")) == 8);
+        string[] names = { "General.Profiling", "General.ExperimentalOptimizations", "General.ConfigAutoReloadEnabled",
+            "General.LogFilteringEnabled", "General.LogOutputBackupEnabled", "General.TimeoutProtectionSeconds" };
+        Type[] types = { modeType, optionsType, typeof(bool), typeof(bool), typeof(bool), typeof(float) };
+        object[] defaults = { Enum.Parse(modeType, "Standard"), Enum.ToObject(optionsType, 15), false, true, true, 120f };
         int expectedSettingCount = names.Length + (logFilteringEnabled ? loadedPlugins + (shutUpConflictFixture ? 1 : 0) : 0);
         Record("manager: collection has the expected startup and logging entries",
             settings.Count == expectedSettingCount);
@@ -531,18 +562,34 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             schema && generalEntries == names.Length &&
             categories.SetEquals(logFilteringEnabled ? new[] { "General", "Logging - Mods" } : new[] { "General" }));
         if (!schema) yield break;
-        object detail = settings["General.DetailedProfilingEnabled"];
-        EntrySet(detail, detailedRequested);
-        Record("manager: detail preference saves independently of the profiling switch",
-            Equals(EntryGet(detail), detailedRequested) &&
-            ReadConfigValue(File.ReadAllText(configPath), "General", "DetailedProfilingEnabled") ==
-                (detailedRequested ? "true" : "false"));
-        EntrySet(detail, !detailedRequested);
-        Record("manager: pending detail setting is readable and requires restart",
-            Equals(EntryGet(detail), !detailedRequested) &&
-            ReadConfigValue(File.ReadAllText(configPath), "General", "DetailedProfilingEnabled") ==
-                (detailedRequested ? "false" : "true"));
-        CheckStartupFlags("manager_detail_edit");
+        object mode = settings["General.Profiling"];
+        object options = settings["General.ExperimentalOptimizations"];
+        object pendingMode = Enum.Parse(modeType, NextProfiling);
+        object pendingOptions = Enum.Parse(optionsType, NextExperiments);
+        Record("manager: external mode and flags edits show the next-launch values",
+            Equals(EntryGet(mode), pendingMode) && Equals(EntryGet(options), pendingOptions));
+        foreach (object choice in Enum.GetValues(modeType))
+        {
+            EntrySet(mode, choice);
+            string text = File.ReadAllText(configPath);
+            Record("manager: saving " + choice + " preserves experiment flags",
+                Equals(EntryGet(mode), choice) && Equals(EntryGet(options), pendingOptions) &&
+                ReadConfigValue(text, "General", "Profiling") == choice.ToString() &&
+                ReadConfigValue(text, "General", "ExperimentalOptimizations") == NextExperiments);
+        }
+        EntrySet(mode, pendingMode);
+        foreach (int mask in new[] { 0, 15, 5 })
+        {
+            object choice = mask == 15 ? EntryProperty(options, "DefaultValue") : Enum.ToObject(optionsType, mask);
+            EntrySet(options, choice);
+            string text = File.ReadAllText(configPath);
+            Record(mask == 15 ? "manager: Reset restores all four experimental options and preserves the profiling mode" :
+                "manager: saving " + choice + " preserves the profiling mode",
+                Convert.ToInt32(EntryGet(options)) == mask && Equals(EntryGet(mode), pendingMode) &&
+                ReadConfigValue(text, "General", "ExperimentalOptimizations") == choice.ToString() &&
+                ReadConfigValue(text, "General", "Profiling") == NextProfiling);
+        }
+        CheckStartupFlags("manager_mode_and_flags_edits");
         object backup = settings["General.LogOutputBackupEnabled"];
         EntrySet(backup, !logOutputBackupEnabled);
         Record("manager: the local backup toggle saves the next launch preference",
@@ -646,19 +693,11 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         CheckManual("manager_new_mod_default_errors_warnings", Logger, 3);
         yield return CheckUnity("manager_mod_edits");
 
-        EntrySet(settings["General.ProfilingEnabled"], profilingEnabled);
-        EntrySet(settings["General.ProfilingEnabled"], !profilingEnabled);
-        string[] bootNames = { "General.LocalizationCacheEnabled", "General.ConfigWriteCoalescingEnabled" };
-        foreach (string name in bootNames) EntrySet(settings[name], startupFeaturesEnabled);
-        foreach (string name in bootNames) EntrySet(settings[name], !startupFeaturesEnabled);
-        float nextTimeout = startupFeaturesEnabled ? 240f : 60f;
+        float nextTimeout = timeoutEnabled ? 240f : 60f;
         EntrySet(settings["General.TimeoutProtectionSeconds"], nextTimeout);
         EntrySet(settings["General.ConfigAutoReloadEnabled"], !configAutoReloadEnabled);
         Record("manager: boot-only edits are readable as next-launch values",
-            (bool)EntryGet(settings["General.ProfilingEnabled"]) == !profilingEnabled &&
-            (bool)EntryGet(detail) == !detailedRequested &&
-            (bool)EntryGet(settings[bootNames[0]]) == !startupFeaturesEnabled &&
-            (bool)EntryGet(settings[bootNames[1]]) == !startupFeaturesEnabled &&
+            Equals(EntryGet(mode), pendingMode) && Convert.ToInt32(EntryGet(options)) == 5 &&
             (bool)EntryGet(settings["General.ConfigAutoReloadEnabled"]) == !configAutoReloadEnabled &&
             (float)EntryGet(settings["General.TimeoutProtectionSeconds"]) == nextTimeout);
         CheckStartupFlags("manager_boot_edits");
@@ -667,7 +706,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
             saved.Contains(comment) && ReadConfigValue(saved, "Logging.Mods", SmokeEarlyLogs.UnloadedGuid) == "None" &&
             ReadConfigValue(saved, "Logging.Mods", SmokePluginA.Guid) == GroupsText(shutUpConflictFixture ? 15 : 5) &&
             ReadConfigValue(saved, "Logging.Mods", SmokePluginB.Guid) == GroupsText(shutUpConflictFixture ? 0 : 10) &&
-            ReadConfigValue(saved, "General", "TimeoutProtectionSeconds") == (startupFeaturesEnabled ? "240" : "60"));
+            ReadConfigValue(saved, "General", "TimeoutProtectionSeconds") == (timeoutEnabled ? "240" : "60"));
 
         if (!shutUpConflictFixture)
             yield return CheckTolerantConfigManager(settings, modA, modB, groupsType);
@@ -676,7 +715,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         yield return WaitForGroups(0, 15);
         Record("manager: existing Get callbacks observe external group/boot edits without recollection",
             Convert.ToInt32(EntryGet(modA)) == 0 && Convert.ToInt32(EntryGet(modB)) == 15 &&
-            (float)EntryGet(settings["General.TimeoutProtectionSeconds"]) == (startupFeaturesEnabled ? 0f : 120f));
+            Equals(EntryGet(mode), pendingMode) && Equals(EntryGet(options), pendingOptions) &&
+            (float)EntryGet(settings["General.TimeoutProtectionSeconds"]) == (timeoutEnabled ? 0f : 120f));
         CollectManagerSettings(manager);
         List<object> all = CollectManagerSettings(manager);
         Record("manager: recollection keeps one row per GUID and retains other owners",
@@ -702,14 +742,20 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
     private IEnumerator CheckTolerantConfigManager(Dictionary<string, object> settings, object modA, object modB, Type groupsType)
     {
         object timeout = settings["General.TimeoutProtectionSeconds"];
-        object profiling = settings["General.ProfilingEnabled"];
+        object mode = settings["General.Profiling"];
+        object options = settings["General.ExperimentalOptimizations"];
         float acceptedTimeout = (float)EntryGet(timeout);
-        bool acceptedProfiling = (bool)EntryGet(profiling);
+        object acceptedMode = EntryGet(mode);
+        object acceptedOptions = EntryGet(options);
         const string unknown = "# PRESERVE_UNRELATED_SECTION\n[Unknown.Smoke]\nUnrelated = keep this text\n";
         const string invalidTimeout = "TimeoutProtectionSeconds = not-a-number";
+        const string invalidMode = "Profiling = Off, Basic";
+        const string invalidOptions = "ExperimentalOptimizations = ObjectNames, Unknown";
         const string invalidB = "not-a-log-group";
         string mixed = File.ReadAllText(configPath)
-            .Replace("TimeoutProtectionSeconds = " + (startupFeaturesEnabled ? "240" : "60"), invalidTimeout)
+            .Replace("TimeoutProtectionSeconds = " + (timeoutEnabled ? "240" : "60"), invalidTimeout)
+            .Replace("Profiling = " + acceptedMode, invalidMode)
+            .Replace("ExperimentalOptimizations = " + acceptedOptions, invalidOptions)
             .Replace(SmokePluginB.Guid + " = " + GroupsText(10), SmokePluginB.Guid + " = " + invalidB) + "\n" + unknown;
         WriteConfigText(mixed);
 
@@ -720,6 +766,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         Record("manager: unrelated unknown sections and invalid entries do not block a valid mod checkbox save",
             Convert.ToInt32(EntryGet(modA)) == 9 && Convert.ToInt32(EntryGet(modB)) == 10 &&
             (float)EntryGet(timeout) == acceptedTimeout && saved.Contains(unknown) &&
+            Equals(EntryGet(mode), acceptedMode) && Equals(EntryGet(options), acceptedOptions) &&
+            saved.Contains(invalidMode) && saved.Contains(invalidOptions) &&
             saved.Contains(invalidTimeout) && saved.Contains(SmokePluginB.Guid + " = " + invalidB) &&
             ReadConfigValue(saved, "Logging.Mods", SmokePluginA.Guid) == GroupsText(9) && EntryHasNoError(modA));
         CheckManual("manager_tolerant_valid_mod_A", pluginA, 9);
@@ -730,6 +778,19 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         Record("manager: an invalid selected General value can be repaired without rewriting unrelated invalid text",
             (float)EntryGet(timeout) == 90f && ReadConfigValue(saved, "General", "TimeoutProtectionSeconds") == "90" &&
             saved.Contains(unknown) && saved.Contains(SmokePluginB.Guid + " = " + invalidB) && EntryHasNoError(timeout));
+        acceptedMode = EntryProperty(mode, "DefaultValue");
+        acceptedOptions = EntryProperty(options, "DefaultValue");
+        EntrySet(mode, acceptedMode);
+        saved = File.ReadAllText(configPath);
+        Record("manager: repairing the mode leaves invalid experimental flags intact",
+            Equals(EntryGet(mode), acceptedMode) && ReadConfigValue(saved, "General", "Profiling") == "Standard" &&
+            saved.Contains(invalidOptions) && Convert.ToInt32(EntryGet(options)) == 5);
+        EntrySet(options, acceptedOptions);
+        saved = File.ReadAllText(configPath);
+        Record("manager: repairing experimental flags preserves other settings",
+            Equals(EntryGet(options), acceptedOptions) && ReadConfigValue(saved, "General", "ExperimentalOptimizations") == AllExperiments &&
+            Equals(EntryGet(mode), acceptedMode) && (float)EntryGet(timeout) == 90f &&
+            saved.Contains(unknown) && saved.Contains(SmokePluginB.Guid + " = " + invalidB));
 
         const string obsolete = "# PRESERVE_OLD_SHAPED_DOCUMENT\n[Profiling]\nEnabled = false\n" +
             "[Startup]\nLocalizationCacheEnabled = false\nConfigWriteCoalescingEnabled = false\n" +
@@ -747,7 +808,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         Record("manager: old-shaped cfg without General still accepts logging edits and merges valid disk siblings immediately",
             Convert.ToInt32(EntryGet(modA)) == 5 && Convert.ToInt32(EntryGet(modB)) == 1 &&
             Convert.ToInt32(EntryGet(FindModSetting(settings, Info.Metadata.GUID))) == 3 &&
-            (float)EntryGet(timeout) == 90f && (bool)EntryGet(profiling) == acceptedProfiling &&
+            (float)EntryGet(timeout) == 90f && Equals(EntryGet(mode), acceptedMode) && Equals(EntryGet(options), acceptedOptions) &&
             saved.StartsWith(obsolete, StringComparison.Ordinal) && saved.Contains(malformed) && saved.Contains(unknown) &&
             saved.Contains("# PRESERVE_INVALID_OTHER_GUID\nsighsorry.Smoke.Invalid = bad-group\n") &&
             !saved.Contains("[General]") && EntryHasNoError(modA));
@@ -756,7 +817,8 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         saved = File.ReadAllText(configPath);
         Record("manager: editing a missing General key appends its current name without converting or deleting old sections",
             (float)EntryGet(timeout) == 135f && ReadConfigValue(saved, "General", "TimeoutProtectionSeconds") == "135" &&
-            ReadConfigValue(saved, "General", "ProfilingEnabled") == null &&
+            ReadConfigValue(saved, "General", "Profiling") == null &&
+            ReadConfigValue(saved, "General", "ExperimentalOptimizations") == null &&
             saved.StartsWith(obsolete, StringComparison.Ordinal) && saved.Contains(malformed) && saved.Contains(unknown) &&
             Convert.ToInt32(EntryGet(modA)) == 5 && Convert.ToInt32(EntryGet(modB)) == 1 && EntryHasNoError(timeout));
 
@@ -767,7 +829,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         Record("manager: malformed header cannot leak GUID assignments, missing override resets only that mod, and missing General values stay accepted",
             Convert.ToInt32(EntryGet(modA)) == 5 && Convert.ToInt32(EntryGet(modB)) == 3 &&
             Convert.ToInt32(EntryGet(FindModSetting(settings, Info.Metadata.GUID))) == 3 &&
-            (float)EntryGet(timeout) == 135f && (bool)EntryGet(profiling) == acceptedProfiling);
+            (float)EntryGet(timeout) == 135f && Equals(EntryGet(mode), acceptedMode) && Equals(EntryGet(options), acceptedOptions));
         CheckStartupFlags("manager_tolerant_cfg_edits");
     }
 
@@ -914,7 +976,13 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
     {
         string staging = path + ".smoke-next";
         File.WriteAllText(staging, text, new UTF8Encoding(false));
-        File.Replace(staging, path, null);
+        // Only the simulated external writer retries. Never repeat a product Set or a failed assertion.
+        try { File.Replace(staging, path, null); }
+        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070497))
+        {
+            Thread.Sleep(20);
+            File.Replace(staging, path, null);
+        }
     }
 
     private static IEnumerator WaitForCondition(Func<bool> condition, string description)
@@ -1065,13 +1133,19 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
 
     private void CheckStartupFlags(string stage)
     {
-        bool passed = (bool)ReadPatcherProperty("ProfilingEnabled") == profilingEnabled &&
+        Type callbacks = patcherType.Assembly.GetType("LoadTimeProfiler.DeepLobbyAttributionProfiler", true);
+        bool passed = (bool)ReadPatcherProperty("ProfilingEnabled") == ProfilingEnabled &&
             (bool)ReadPatcherProperty("DetailedProfilingEnabled") == DetailedEnabled &&
-            (bool)ReadPatcherProperty("LocalizationCacheEnabled") == startupFeaturesEnabled &&
-            (bool)ReadPatcherProperty("ConfigWriteCoalescingEnabled") == startupFeaturesEnabled &&
+            (bool)callbacks.GetProperty("Enabled", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null, null) == CallbacksEnabled &&
+            (bool)ReadPatcherProperty("LocalizationCacheEnabled") &&
+            (bool)ReadPatcherProperty("ConfigWriteCoalescingEnabled") &&
+            (bool)ReadPatcherProperty("ObjectNameCacheEnabled") == experimentsEnabled &&
+            (bool)ReadPatcherProperty("HarmonyBatchingEnabled") == experimentsEnabled &&
+            (bool)ReadPatcherProperty("LocalSpawnAccelerationEnabled") == LocalExperimentsEnabled &&
+            (bool)ReadPatcherProperty("LocalTerrainAccelerationEnabled") == LocalExperimentsEnabled &&
             (bool)ReadPatcherProperty("ConfigAutoReloadEnabled") == configAutoReloadEnabled &&
-            (float)ReadPatcherProperty("ConnectionTimeoutSeconds") == (startupFeaturesEnabled ? 120f : 0f);
-        Record(stage + ": profiling, startup acceleration, auto reload and timeout remain at boot values", passed);
+            (float)ReadPatcherProperty("ConnectionTimeoutSeconds") == (timeoutEnabled ? 120f : 0f);
+        Record(stage + ": profiling, callback timing, automatic caches, experimental flags, auto reload and timeout remain at boot values", passed);
     }
 
     private object ReadPatcherProperty(string name)
@@ -1109,7 +1183,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
 
     private void CheckReportPreserved(string stage)
     {
-        bool passed = profilingEnabled
+        bool passed = ProfilingEnabled
             ? startupReport != null && File.Exists(reportPath) &&
                 ReadSharedText(reportPath).StartsWith(startupReport, StringComparison.Ordinal)
             : NoReports();
@@ -1340,15 +1414,12 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
 
     private void ReplaceConfig(string aGroups, string bGroups)
     {
-        string nextStartup = startupFeaturesEnabled ? "false" : "true";
         WriteConfigText(
             "[General]\nLogFilteringEnabled = " + (logFilteringEnabled ? "true" : "false") +
-            "\nProfilingEnabled = " + (profilingEnabled ? "false" : "true") +
-            "\nDetailedProfilingEnabled = " + (detailedRequested ? "false" : "true") +
-            "\nLocalizationCacheEnabled = " + nextStartup +
-            "\nConfigWriteCoalescingEnabled = " + nextStartup +
+            "\nProfiling = " + NextProfiling +
+            "\nExperimentalOptimizations = " + NextExperiments +
             "\nConfigAutoReloadEnabled = " + (configAutoReloadEnabled ? "false" : "true") +
-            "\nTimeoutProtectionSeconds = " + (startupFeaturesEnabled ? "0" : "120") +
+            "\nTimeoutProtectionSeconds = " + (timeoutEnabled ? "0" : "120") +
             "\n\n[Logging.Mods]\n" + SmokePluginA.Guid + " = " + aGroups +
             "\n" + SmokePluginB.Guid + " = " + bGroups + "\n" + SmokeEarlyLogs.UnloadedGuid + " = None\n");
         // No manual reload API: the production timer must apply this file.
@@ -1368,12 +1439,7 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         }
     }
 
-    private void WriteConfigText(string text)
-    {
-        string staging = configPath + ".smoke-next";
-        File.WriteAllText(staging, text, new UTF8Encoding(false));
-        File.Replace(staging, configPath, null);
-    }
+    private void WriteConfigText(string text) => ReplaceFileText(configPath, text);
 
     private void OnManualLog(object sender, LogEventArgs args)
     {

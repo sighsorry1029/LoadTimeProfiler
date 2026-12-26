@@ -42,11 +42,19 @@ internal static class LifecyclePatches
     private static bool UsesTerrain(string label) => label is "WorldGenerator.Initialize" or "ZNet.Start";
 
     internal static bool IsLoadingBoundary(MethodBase method) =>
-        LoadTimeProfilerPatcher.LoadingHooksEnabled && TargetsByMethod.TryGetValue(method, out LifecycleTarget target) &&
+        TargetsByMethod.TryGetValue(method, out LifecycleTarget target) &&
         (LoadTimeProfilerPatcher.ObjectNameCacheEnabled && UsesNames(target.Label) ||
          LoadTimeProfilerPatcher.LocalTerrainAccelerationEnabled && UsesTerrain(target.Label) ||
          !LoadTimeProfilerPatcher.IsDedicatedServer && (target.BeginsConnection || target.CompletesConnection ||
           target.AbortsConnection || target.ObservesConnectionLogout || target.Label == "FejdStartup.Awake"));
+
+    internal static void BeginWorldLoading()
+    {
+        if (LoadTimeProfilerPatcher.VtmProfile) return;
+        TypeLookupCache.Begin(world: true);
+        if (LoadTimeProfilerPatcher.ObjectNameCacheEnabled) ObjectNameCache.Begin(world: true);
+        if (LoadTimeProfilerPatcher.LocalSpawnAccelerationEnabled) LocalSpawn.Begin();
+    }
 
     private static void EndWorldLoading(bool spawned = false)
     {
@@ -65,7 +73,7 @@ internal static class LifecyclePatches
         }
 
         bool dedicatedServer = LoadTimeProfilerPatcher.IsDedicatedServer;
-        if (!dedicatedServer && LoadTimeProfilerPatcher.LoadingHooksEnabled)
+        if (!dedicatedServer)
         {
             if (LoadTimeProfilerPatcher.LocalTerrainAccelerationEnabled)
             {
@@ -73,12 +81,7 @@ internal static class LifecyclePatches
                     LocalTerrain.BeginLakes(world);
                 else if (target.Label == "ZNet.Start") LocalTerrain.BeginMap();
             }
-            if (target.BeginsConnection)
-            {
-                if (LoadTimeProfilerPatcher.TypeLookupCacheEnabled) TypeLookupCache.Begin(world: true);
-                if (LoadTimeProfilerPatcher.ObjectNameCacheEnabled) ObjectNameCache.Begin(world: true);
-                if (LoadTimeProfilerPatcher.LocalSpawnAccelerationEnabled) LocalSpawn.Begin();
-            }
+            if (target.BeginsConnection) BeginWorldLoading();
             if (target.ObservesConnectionLogout || target.Label == "FejdStartup.Awake")
                 EndWorldLoading();
         }

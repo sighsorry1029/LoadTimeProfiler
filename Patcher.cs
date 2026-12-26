@@ -14,7 +14,7 @@ namespace LoadTimeProfiler;
 public static class LoadTimeProfilerPatcher
 {
     internal const string ModName = "LoadTimeProfiler";
-    internal const string ModVersion = "1.3.7";
+    internal const string ModVersion = "1.3.8";
     internal const string Author = "sighsorry";
     internal const string ModGUID = Author + ".LoadTimeProfiler";
     internal const string ConfigFileName = ModGUID + ".cfg";
@@ -33,20 +33,79 @@ public static class LoadTimeProfilerPatcher
     internal static bool ConfigAutoReloadEnabled { get; private set; }
     internal static float ConnectionTimeoutSeconds { get; private set; } = 120f;
     internal static bool TimeoutProtectionEnabled => ConnectionTimeoutSeconds > 0f;
-    internal static bool TypeLookupCacheEnabled => Configuration?.StartupSettings.TypeLookupCacheEnabled == true;
-    internal static bool HarmonyBatchingEnabled => Configuration?.StartupSettings.HarmonyBatchingEnabled == true;
-    internal static bool ObjectNameCacheEnabled => Configuration?.StartupSettings.ObjectNameCacheEnabled == true;
-    internal static bool LocalSpawnAccelerationEnabled => !IsDedicatedServer && Configuration?.StartupSettings.LocalSpawnAccelerationEnabled == true;
-    internal static bool LocalTerrainAccelerationEnabled => !IsDedicatedServer && Configuration?.StartupSettings.LocalTerrainAccelerationEnabled == true;
-    internal static bool LoadingHooksEnabled => TypeLookupCacheEnabled || ObjectNameCacheEnabled ||
-        LocalSpawnAccelerationEnabled || LocalTerrainAccelerationEnabled;
-    internal static bool StartupAccelerationEnabled => LocalizationCacheEnabled || ConfigWriteCoalescingEnabled ||
-        LoadingHooksEnabled || HarmonyBatchingEnabled;
-    internal static bool RuntimeInstrumentationNeeded => ProfilingEnabled || LocalizationCacheEnabled || LoadingHooksEnabled || HarmonyBatchingEnabled;
-    // Logging has its own process lifetime, including when every startup feature is disabled.
-    internal static bool AnyStartupFeatureEnabled =>
-        ProfilingEnabled || StartupAccelerationEnabled || TimeoutProtectionEnabled;
     internal static bool IsDedicatedServer { get; private set; }
+    private static ExperimentalOptimizations _experiments;
+    internal static bool HarmonyBatchingEnabled => (_experiments & ExperimentalOptimizations.HarmonyBatching) != 0;
+    internal static bool ObjectNameCacheEnabled => (_experiments & ExperimentalOptimizations.ObjectNames) != 0;
+    internal static bool LocalSpawnAccelerationEnabled => !IsDedicatedServer && (_experiments & ExperimentalOptimizations.LocalSpawn) != 0;
+    internal static bool LocalTerrainAccelerationEnabled => !IsDedicatedServer && (_experiments & ExperimentalOptimizations.LocalTerrain) != 0;
+    internal static bool VtmProfile { get; private set; }
+    internal static bool VtmFast { get; private set; }
+    internal static string? VtmTerrainCacheRoot { get; private set; }
+
+    // The stock offline host bypasses FejdStartup.LoadMainScene. It calls this
+    // once on the main thread just before FastLoadScene, on either role.
+    public static void BeginVtmWorld()
+    {
+        if ((!VtmProfile && !VtmFast) || IsDedicatedServer) return;
+        if (!RuntimeEntrypoint.ChainloaderCompleted)
+            throw new InvalidOperationException("VTM requested world entry before Chainloader completed.");
+        if (VtmFast)
+        {
+            LifecyclePatches.BeginWorldLoading();
+            return;
+        }
+        if (TimelineProfiler.IsActive(ProfileSession.Startup))
+            TimelineProfiler.CompleteStartup("VTM world requested");
+        if (TimelineProfiler.BeginConnection("VTM.FastLoadScene", false))
+            DeepLobbyAttributionProfiler.PrepareForActiveSession();
+    }
+
+    public static bool VtmReportReady() => VtmProfile && ProfilerLog.VtmCompleted;
+    public static string VtmReportPath() => VtmReportReady() ? ProfilerLog.FilePath : string.Empty;
+
+    // Both the launcher and its isolated role/save paths have to agree. A
+    // stray shell environment variable must never opt a Steam process in.
+    private static bool IsVtmRun(string rootPath, string[] args, bool server)
+    {
+        var root = new DirectoryInfo(rootPath);
+        string role = server ? "Server" : "Client";
+        int marker = Array.IndexOf(args, "-vtm");
+        int save = Array.IndexOf(args, "-savedir");
+        if (root.Name != role || root.Parent?.Name != "runtime" || root.Parent.Parent?.Name != "GameTest" ||
+            marker < 0 || marker + 1 >= args.Length || save < 0 || save + 1 >= args.Length ||
+            marker != Array.LastIndexOf(args, "-vtm") || save != Array.LastIndexOf(args, "-savedir"))
+            return false;
+        var id = args[marker + 1];
+        if (id.Length == 0 || id.Length > 80 || id.Any(c => !char.IsLetterOrDigit(c) && c != '-' && c != '_'))
+            return false;
+        string expected = Path.Combine(root.Parent.Parent.FullName, "saves", id, role);
+        return string.Equals(expected, args[save + 1], StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? TerrainRoot(string rootPath, string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        var gameTest = new DirectoryInfo(rootPath).Parent!.Parent!;
+        var expected = Path.Combine(gameTest.FullName, "load-cache", "Client");
+        if (!string.Equals(expected, path, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("VTM terrain cache must be in this project's GameTest/load-cache/Client.");
+        return expected;
+    }
+
+    private static void ConfigureVtm(bool profile, string? terrain)
+    {
+        VtmProfile = profile;
+        VtmFast = !profile;
+        ProfilingEnabled = profile;
+        LocalizationCacheEnabled = false;
+        ConfigWriteCoalescingEnabled = false;
+        ConfigAutoReloadEnabled = false;
+        ConnectionTimeoutSeconds = 0f;
+        VtmTerrainCacheRoot = !profile && !IsDedicatedServer ? terrain : null;
+        _experiments = profile ? ExperimentalOptimizations.None : ExperimentalOptimizations.ObjectNames;
+        if (VtmTerrainCacheRoot != null) _experiments |= ExperimentalOptimizations.LocalTerrain;
+    }
 
     // BepInEx calls this before Cecil processing. Do not resolve Unity/game types here.
     public static void Initialize()
@@ -55,6 +114,16 @@ public static class LoadTimeProfilerPatcher
         string processName = Paths.ProcessName ?? string.Empty;
         IsDedicatedServer = processName.IndexOf("valheim_server", StringComparison.OrdinalIgnoreCase) >= 0;
         AttachBepInExLogger();
+        string? mode = Environment.GetEnvironmentVariable("VTM_LOAD_MODE");
+        if (mode is "Profile" or "Fast" && IsVtmRun(Paths.GameRootPath, Environment.GetCommandLineArgs(), IsDedicatedServer))
+        {
+            var terrain = mode == "Fast" && !IsDedicatedServer
+                ? TerrainRoot(Paths.GameRootPath, Environment.GetEnvironmentVariable("VTM_TERRAIN_CACHE_ROOT")) : null;
+            ConfigureVtm(mode == "Profile", terrain);
+            LogInfo($"VTM mode={mode} profiling={(VtmProfile ? "Standard" : "Off")} optimizations={_experiments}.");
+            // No cfg creation, backup, filtering, file watchers or ConfigManager registration.
+            return;
+        }
         try
         {
             ModConfiguration configuration = new(
@@ -62,8 +131,7 @@ public static class LoadTimeProfilerPatcher
             Volatile.Write(ref _configuration, configuration);
             ModSettings startup = configuration.StartupSettings;
             ProfilingEnabled = startup.ProfilingEnabled;
-            LocalizationCacheEnabled = startup.LocalizationCacheEnabled;
-            ConfigWriteCoalescingEnabled = startup.ConfigWriteCoalescingEnabled;
+            _experiments = startup.ExperimentalOptimizations;
             ConfigAutoReloadEnabled = startup.ConfigAutoReloadEnabled;
             ConnectionTimeoutSeconds = startup.TimeoutProtectionSeconds;
         }
@@ -107,6 +175,35 @@ public static class LoadTimeProfilerPatcher
     public static void Finish()
     {
         if (Configuration?.StartupSettings.LogFilteringEnabled == true) LogFiltering.CheckForConflicts();
+    }
+
+    // Patcher discovery is complete here. Change the effective settings only, never the user's preferences.
+    internal static void CheckStartupAccelerator()
+    {
+        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (!string.Equals(assembly.GetName().Name, "StartupAccelerator", StringComparison.OrdinalIgnoreCase) ||
+                assembly.GetType("StartupAccelerator.StartupAccelerator", false) == null) continue;
+            LocalizationCacheEnabled = false;
+            ConfigWriteCoalescingEnabled = false;
+            _experiments &= ~ExperimentalOptimizations.HarmonyBatching;
+            LogInfo("StartupAccelerator detected. Skipping localization caching, config write coalescing and Harmony batching.");
+            return;
+        }
+    }
+
+    internal static void YieldLocalizationCache()
+    {
+        LocalizationCacheEnabled = false;
+        LogInfo("LocalizationCache detected. Disabling LoadTimeProfiler localization caching.");
+        StartupAcceleration.StopLocalization();
+    }
+
+    internal static void YieldTimeoutProtection()
+    {
+        ConnectionTimeoutSeconds = 0f;
+        LogInfo("TimeoutLimit detected. Disabling LoadTimeProfiler connection and send queue timeout protection.");
+        ConnectionStability.StopVanillaTimeout();
     }
 
     private static void InjectRuntimeEntrypoint(AssemblyDefinition assembly)

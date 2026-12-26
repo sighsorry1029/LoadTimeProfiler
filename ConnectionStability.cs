@@ -90,6 +90,15 @@ internal static class ConnectionStability
         }
     }
 
+    internal static void StopVanillaTimeout()
+    {
+        // Called before loaded-plugin integrations. Only the vanilla timeout hook can be live.
+        if (_zRpcTimeoutField == null) return;
+        _zRpcTimeoutField = null;
+        try { Harmony.UnpatchSelf(); }
+        catch (Exception ex) { LoadTimeProfilerPatcher.LogWarning("Could not remove timeout hook: " + ex.Message); }
+    }
+
     internal static void InstallLoadedModIntegrations()
     {
         if (!LoadTimeProfilerPatcher.TimeoutProtectionEnabled)

@@ -437,10 +437,20 @@ internal sealed class BiomePointCache
                 gen.GetType() != typeof(WorldGenerator)) return null;
             var lookup = AccessTools.DeclaredField(noise.GetType(), "m_cellularNoiseLookup");
             if (lookup == null || lookup.GetValue(noise) != null) return null;
-            // Defaults to Unity's persistent data directory and respects Valheim's -savedir.
-            var root = ValheimUtils::Utils.GetSaveDataPath(ValheimUtils::FileHelpers.FileSource.Local);
+            // A VTM client can reuse only the test cache. The identity checks
+            // below remain identical to the ordinary per-save implementation.
+            var isolated = LoadTimeProfilerPatcher.VtmTerrainCacheRoot;
+            var root = isolated ?? ValheimUtils::Utils.GetSaveDataPath(ValheimUtils::FileHelpers.FileSource.Local);
             if (string.IsNullOrWhiteSpace(root)) return null;
-            return new BiomePointCache(root, Key(world, gen, noise));
+            var cache = new BiomePointCache(root, Key(world, gen, noise));
+            if (isolated != null)
+            {
+                var file = new FileInfo(cache._path);
+                if (file.Exists && (file.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+                for (var dir = file.Directory; dir != null; dir = dir.Parent)
+                    if (dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+            }
+            return cache;
         }
         catch (Exception ex)
         {

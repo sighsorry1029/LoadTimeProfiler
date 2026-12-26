@@ -15,38 +15,24 @@ public static class RuntimeEntrypoint
         {
             LoadTimeProfilerPatcher.InitializeProfiler();
             LogFiltering.InstallPluginOwnership();
-            if (!LoadTimeProfilerPatcher.AnyStartupFeatureEnabled)
-            {
-                return;
-            }
-
             LoadTimeProfilerPatcher.AttachBepInExLogger();
-            if (LoadTimeProfilerPatcher.RuntimeInstrumentationNeeded)
+            try { LoadTimeProfilerPatcher.CheckStartupAccelerator(); }
+            catch (Exception ex) { LoadTimeProfilerPatcher.LogWarning("StartupAccelerator detection failed: " + ex.Message); }
+
+            bool detailed = LoadTimeProfilerPatcher.DetailedProfilingEnabled;
+            long started = detailed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            RuntimeHookInstaller.Install();
+            if (detailed)
             {
-                bool detailed = LoadTimeProfilerPatcher.DetailedProfilingEnabled;
-                long started = detailed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-                RuntimeHookInstaller.Install();
-                if (detailed)
-                {
-                    ReferenceProbes.BeginStartup();
-                    WorkTiming.Record(WorkTiming.CurrentSession, LoadTimeProfilerPatcher.ModGUID, "runtime hook setup",
-                        (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000d / System.Diagnostics.Stopwatch.Frequency, "setup");
-                }
+                ReferenceProbes.BeginStartup();
+                WorkTiming.Record(WorkTiming.CurrentSession, LoadTimeProfilerPatcher.ModGUID, "runtime hook setup",
+                    (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000d / System.Diagnostics.Stopwatch.Frequency, "setup");
             }
 
-            if (LoadTimeProfilerPatcher.ProfilingEnabled ||
-                LoadTimeProfilerPatcher.StartupAccelerationEnabled)
+            if (!LoadTimeProfilerPatcher.VtmProfile)
             {
                 StartupAcceleration.InstallBeforeChainloader();
-            }
-
-            if (LoadTimeProfilerPatcher.TimeoutProtectionEnabled)
-            {
                 ConnectionStability.InstallBeforeChainloader();
-            }
-
-            if (LoadTimeProfilerPatcher.StartupAccelerationEnabled)
-            {
                 StartupAcceleration.BeginChainloader();
             }
 
@@ -57,8 +43,8 @@ public static class RuntimeEntrypoint
                 ChainloaderProfiler.BeginChainloader();
             }
 
+            if (!LoadTimeProfilerPatcher.VtmProfile) StartupAcceleration.BeginLoadHooks();
             _chainloaderStarted = true;
-            StartupAcceleration.BeginLoadHooks();
         }
         catch (Exception ex)
         {
@@ -85,40 +71,43 @@ public static class RuntimeEntrypoint
         }
     }
 
+    // Chainloader registers each GUID immediately before AddComponent invokes the plugin's Awake.
+    // Repeat once after loading in case a third party delayed the construction hook.
+    internal static void CheckPluginConflicts()
+    {
+        if (LoadTimeProfilerPatcher.LocalizationCacheEnabled &&
+            Chainloader.PluginInfos.ContainsKey("com.maxsch.valheim.LocalizationCache"))
+            LoadTimeProfilerPatcher.YieldLocalizationCache();
+        if (LoadTimeProfilerPatcher.TimeoutProtectionEnabled &&
+            Chainloader.PluginInfos.ContainsKey("com.maxsch.valheim.TimeoutLimit"))
+            LoadTimeProfilerPatcher.YieldTimeoutProtection();
+    }
+
     public static void AfterChainloaderStart()
     {
         HarmonyBuilds.End();
-        if (!LoadTimeProfilerPatcher.AnyStartupFeatureEnabled)
-        {
-            ConfigAutoReload.Start();
-            RegisterModSettings();
-            return;
-        }
-
+        try { CheckPluginConflicts(); }
+        catch (Exception ex) { LoadTimeProfilerPatcher.LogWarning("Plugin compatibility check failed: " + ex.Message); }
         bool prepareServerAttribution =
             LoadTimeProfilerPatcher.ProfilingEnabled &&
             _chainloaderStarted &&
             LoadTimeProfilerPatcher.IsDedicatedServer;
-        if (LoadTimeProfilerPatcher.StartupAccelerationEnabled)
+        try
         {
-            try
-            {
-                StartupAcceleration.EndChainloader();
-            }
-            catch (Exception ex)
-            {
-                ProfilerLog.WriteWarning("Startup acceleration completion failed: " + ex);
-            }
+            StartupAcceleration.EndChainloader();
+        }
+        catch (Exception ex)
+        {
+            ProfilerLog.WriteWarning("Startup acceleration completion failed: " + ex);
+        }
 
-            try
-            {
-                StartupAcceleration.AfterChainloaderStart();
-            }
-            catch (Exception ex)
-            {
-                ProfilerLog.WriteWarning(
-                    "Localization adapter reconciliation failed: " + ex);
-            }
+        try
+        {
+            StartupAcceleration.AfterChainloaderStart();
+        }
+        catch (Exception ex)
+        {
+            ProfilerLog.WriteWarning("Localization adapter reconciliation failed: " + ex);
         }
 
         try
@@ -241,10 +230,7 @@ public static class RuntimeEntrypoint
             _chainloaderStarted = false;
             ReferenceProbes.EndStartup();
             RuntimeHookInstaller.RemovePluginConstructionHook();
-            if (LoadTimeProfilerPatcher.StartupAccelerationEnabled)
-            {
-                StartupAcceleration.AbortStartupScope();
-            }
+            StartupAcceleration.AbortStartupScope();
         }
     }
 }

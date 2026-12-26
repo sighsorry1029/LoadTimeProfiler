@@ -340,11 +340,19 @@ internal static class ChainloaderProfiler
 
 internal static class LoadTimeProfilerPluginInitializationPatch
 {
-    internal static void LocalizationDiscoveryPrefix(
-        GameObject __instance,
-        Type componentType)
+    internal static void PluginDiscoveryPrefix(GameObject __instance, Type componentType)
     {
-        ObserveLocalizationPlugin(__instance, componentType);
+        if (!ReferenceEquals(__instance, Chainloader.ManagerObject)) return;
+        try
+        {
+            RuntimeEntrypoint.CheckPluginConflicts();
+            if (LoadTimeProfilerPatcher.LocalizationCacheEnabled)
+                LocalizationAdapterRegistry.ObservePluginComponent(__instance, componentType);
+        }
+        catch (Exception ex)
+        {
+            LoadTimeProfilerPatcher.LogWarning("Plugin discovery failed: " + ex.GetBaseException().Message);
+        }
     }
 
     internal struct Boundary
@@ -357,27 +365,9 @@ internal static class LoadTimeProfilerPluginInitializationPatch
     {
         __state = default;
         __state.Batch = HarmonyBuilds.EnterPlugin(__instance, componentType);
-        ObserveLocalizationPlugin(__instance, componentType);
+        PluginDiscoveryPrefix(__instance, componentType);
         if (LoadTimeProfilerPatcher.ProfilingEnabled)
             __state.Timing = ChainloaderProfiler.BeginPlugin(__instance, componentType);
-    }
-
-    private static void ObserveLocalizationPlugin(
-        GameObject gameObject,
-        Type componentType)
-    {
-        try
-        {
-            LocalizationAdapterRegistry.ObservePluginComponent(
-                gameObject,
-                componentType);
-        }
-        catch (Exception ex)
-        {
-            ProfilerLog.WriteLine(
-                "Localization adapter plugin boundary warning: " +
-                ex.GetBaseException().Message);
-        }
     }
 
     internal static void Postfix(Boundary __state)

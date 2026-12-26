@@ -41,14 +41,30 @@ internal static class RegressionTests
         Run("explicit save remains immediate", ExplicitSave);
         Run("stale save completion preserves newer writes", StaleSaveCompletion);
         Run("skipped original preserves pending writes", SkippedSaveCompletion);
-        Run("default reports keep failure details and skip extra hooks", StandardReport);
+        Run("off starts no timing sessions", () => WithProfiling("Off", () =>
+        {
+            Check(!(bool)T("LoadTimeProfilerPatcher").GetProperty("DetailedProfilingEnabled", Any).GetValue(null) &&
+                  !(bool)Call("TimelineProfiler", "BeginConnection", "disabled", true) && Token() == 0,
+                "Off allowed a timing session.");
+        }));
+        Run("basic reports keep failure details and skip callback timing", () =>
+            WithProfiling("Basic", () => SummaryReport(false)));
+        Run("standard reports keep callbacks and skip extra diagnostics", () =>
+            WithProfiling("Standard", () => SummaryReport(true)));
         Run("standard timing precision and rankings", () => HeaderAndRanking(false));
         Run("unrelated lifecycle exit preserves deep scope", UnrelatedLifecycle);
         Run("nested deep scope preserves outer callback", NestedDeepScope);
         Run("recursive deep scope preserves outer callback", () => AssertNestedScope(DeepTarget));
         Run("mismatched tracked exit still clears corrupt scope", MismatchedDeepScope);
         Run("direct entry, duplicate entry, failure and retry", EntryBoundaries);
-        RunDetailedCases();
+        WithProfiling("Detailed", () =>
+        {
+            Run("plugin Start instrumentation is installed once", StartInstrumentation);
+            Run("ServerSync receive, nested work, exceptions and reconnect", ConnectionSync);
+            Run("detailed precision, rankings and latest totals", () => HeaderAndRanking(true));
+            Run("tabular reports and stale work", WorkReports);
+            Run("temporary PatchAll timing preserves other owners", PatchAllTiming);
+        });
         Run("loading type index respects Harmony fallback, late loads and teardown", TypeLookupTests.Run);
         Run("class patches, immediate calls, state and unpatch", BatchTiming);
         Run("first build deferral, inline guard and superseding failures", FirstBuild);
@@ -62,6 +78,10 @@ internal static class RegressionTests
         Run("LocalizeKey exact supported identities", SupportedIdentities);
         Run("LocalizeKey replay, language isolation and invalidation", LocalizeKeyReplay);
         Run("LocalizeKey stale capture and alias bypass", LocalizeKeyMutation);
+        Run("registered plugin GUIDs yield only overlapping features before Awake", PluginConflicts);
+        Run("StartupAccelerator detection leaves other experiments enabled", PatcherConflict);
+        Run("VTM requires isolated runtime, saves and cache", VtmPaths);
+        Run("VTM Profile and Fast keep independent role and reporting policies", VtmPolicies);
         System.Console.WriteLine(failures == 0 ? "All " + cases + " regression cases passed." : failures + " regression case(s) failed.");
         System.Console.WriteLine("Unity CSV/native lifecycle and multiplayer behavior require in-game validation.");
         return failures == 0 ? 0 : 1;
@@ -86,6 +106,87 @@ internal static class RegressionTests
         {
             failures++;
             System.Console.WriteLine("FAIL " + name + ": " + ex.GetBaseException());
+        }
+    }
+
+    private static void VtmPaths()
+    {
+        const string patcher = "LoadTimeProfilerPatcher";
+        string gt = Path.Combine(scratch, "GameTest");
+        foreach (string role in new[] { "Client", "Server" })
+        {
+            var root = Path.Combine(gt, "runtime", role);
+            var args = new[] { "-vtm", "run-A_1", "-savedir", Path.Combine(gt, "saves", "run-A_1", role) };
+            bool Accept(string[] argv) => (bool)Call(patcher, "IsVtmRun", root, argv, role == "Server");
+            Check(Accept(args), "Isolated " + role + " was declined.");
+            Check(!Accept(args.Concat(args).ToArray()), "Duplicate command line markers accepted.");
+            Check(!Accept(args.Take(3).ToArray()), "Missing save path accepted.");
+            Check(!(bool)Call(patcher, "IsVtmRun", root, args, role != "Server"), "Inconsistent role accepted.");
+            Check(!(bool)Call(patcher, "IsVtmRun", scratch, args, role == "Server"), "Unrelated game root accepted.");
+            args[3] = scratch;
+            Check(!Accept(args), "Ordinary save directory accepted.");
+            args[1] = "..";
+            args[3] = Path.Combine(gt, "saves", "..", role);
+            Check(!Accept(args), "Traversal in test id accepted.");
+        }
+        string client = Path.Combine(gt, "runtime", "Client");
+        string cache = Path.Combine(gt, "load-cache", "Client");
+        Check((string)Call(patcher, "TerrainRoot", client, cache) == cache, "VTM cache rejected.");
+        Check(Call(patcher, "TerrainRoot", client, null) == null, "Missing cache root selected storage.");
+        try
+        {
+            Call(patcher, "TerrainRoot", client, scratch);
+            throw new InvalidOperationException("Unrelated cache accepted.");
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException) { }
+    }
+
+    private static void VtmPolicies()
+    {
+        const string patcher = "LoadTimeProfilerPatcher";
+        bool Flag(string name) => (bool)T(patcher).GetProperty(name, Any).GetValue(null);
+        bool Ready() => (bool)Call(patcher, "VtmReportReady");
+        string Report() => (string)Call(patcher, "VtmReportPath");
+        void CheckCommon() => Check(!Flag("TimeoutProtectionEnabled") && !Flag("ConfigAutoReloadEnabled") &&
+            !Flag("LocalizationCacheEnabled") && !Flag("ConfigWriteCoalescingEnabled") &&
+            !Flag("DetailedProfilingEnabled") && !Flag("LocalSpawnAccelerationEnabled") && !Flag("HarmonyBatchingEnabled"),
+            "Unexpected VTM behavior change.");
+        foreach (bool server in new[] { false, true })
+        {
+            Feature("IsDedicatedServer", server);
+            Set("RuntimeEntrypoint", "<ChainloaderCompleted>k__BackingField", true);
+            Call(patcher, "ConfigureVtm", true, scratch);
+            CheckCommon();
+            Check(Flag("ProfilingEnabled") && !Flag("ObjectNameCacheEnabled") && !Flag("LocalTerrainAccelerationEnabled"),
+                "Profile either missing or optimizing.");
+            Call("ProfilerLog", "Initialize");
+            try
+            {
+                Call(patcher, "BeginVtmWorld");
+                int generation = ActiveConnection();
+                Call(patcher, "BeginVtmWorld");
+                Check((generation != 0) != server && generation == ActiveConnection(),
+                    "Direct scene entry lost or duplicated the client timing boundary.");
+                Check(Field("TypeLookupCache", "_scope") == null, "Profile started a world index.");
+                if (!server) Call("TimelineProfiler", "CancelConnection", "fixture");
+                Check(!Ready(), "Cancelled connection marked ready.");
+                object startup = Enum.Parse(T("ProfileSession"), "Startup");
+                object connection = Enum.Parse(T("ProfileSession"), "Connection");
+                var target = server ? startup : connection;
+                Call("ProfilerLog", "UpdateTotal", server ? connection : startup, 1, "42.23 s", true);
+                Call("ProfilerLog", "UpdateTotal", target, 1, "failed", false);
+                Check(!Ready() && Report() == "", "Reported before the correct stage completed.");
+                Call("ProfilerLog", "UpdateTotal", target, generation + 2, "2.00 s", true);
+                using var reader = new StreamReader(File.Open(Report(), FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                Check(Ready() && reader.ReadToEnd().Contains("2.00 s"), "Completed report unreadable.");
+            }
+            finally { Call("ProfilerLog", "DisposeWriter"); }
+            Call(patcher, "ConfigureVtm", false, null);
+            CheckCommon();
+            Check(!Ready() && !Flag("ProfilingEnabled") && Flag("ObjectNameCacheEnabled") &&
+                  !Flag("LocalTerrainAccelerationEnabled"), "Fast started unintended features.");
+            Call(patcher, "ConfigureVtm", false, scratch);
+            Check(Flag("LocalTerrainAccelerationEnabled") != server, "Terrain acceleration role mismatch.");
         }
     }
 
@@ -190,6 +291,54 @@ internal static class RegressionTests
     }
     private static void Feature(string name, object value) => Set("LoadTimeProfilerPatcher", "<" + name + ">k__BackingField", value);
 
+    private static void PluginConflicts()
+    {
+        var plugins = BepInEx.Bootstrap.Chainloader.PluginInfos;
+        const string localization = "com.maxsch.valheim.LocalizationCache";
+        const string timeout = "com.maxsch.valheim.TimeoutLimit";
+        bool Enabled(string property) => (bool)T("LoadTimeProfilerPatcher").GetProperty(property, Any).GetValue(null);
+        Feature("LocalizationCacheEnabled", true);
+        Feature("ConfigWriteCoalescingEnabled", true);
+        Feature("ConnectionTimeoutSeconds", 120f);
+        try
+        {
+            plugins.Add(localization + ".Other", (BepInEx.PluginInfo)Create(typeof(BepInEx.PluginInfo)));
+            Call("RuntimeEntrypoint", "CheckPluginConflicts");
+            Check(Enabled("LocalizationCacheEnabled") && Enabled("TimeoutProtectionEnabled"), "Unrelated GUID suppressed a feature");
+            plugins.Add(localization, (BepInEx.PluginInfo)Create(typeof(BepInEx.PluginInfo)));
+            Call("RuntimeEntrypoint", "CheckPluginConflicts");
+            Check(!Enabled("LocalizationCacheEnabled") && Enabled("TimeoutProtectionEnabled"), "LocalizationCache affected timeouts");
+            plugins.Add(timeout, (BepInEx.PluginInfo)Create(typeof(BepInEx.PluginInfo)));
+            Call("RuntimeEntrypoint", "CheckPluginConflicts");
+            Check(!Enabled("TimeoutProtectionEnabled") && Enabled("ConfigWriteCoalescingEnabled"), "TimeoutLimit overlap");
+        }
+        finally
+        {
+            plugins.Remove(localization + ".Other");
+            plugins.Remove(localization);
+            plugins.Remove(timeout);
+            Feature("LocalizationCacheEnabled", true);
+            Feature("ConnectionTimeoutSeconds", 120f);
+        }
+    }
+
+    private static void PatcherConflict()
+    {
+        // This identity fixture lives until the test process exits, so run it last.
+        const string type = "LoadTimeProfilerPatcher";
+        Set(type, "_experiments", Enum.ToObject(T("ExperimentalOptimizations"), 15));
+        var assembly = AppDomain.CurrentDomain.DefineDynamicAssembly(new AssemblyName("StartupAccelerator"), AssemblyBuilderAccess.Run);
+        var module = assembly.DefineDynamicModule("fixture");
+        Call(type, "CheckStartupAccelerator");
+        Check(Convert.ToInt32(Field(type, "_experiments")) == 15, "A name alone disabled Harmony batching");
+        module.DefineType("StartupAccelerator.StartupAccelerator", TypeAttributes.Public).CreateType();
+        Call(type, "CheckStartupAccelerator");
+        Check(Convert.ToInt32(Field(type, "_experiments")) == 14 &&
+              !(bool)T(type).GetProperty("LocalizationCacheEnabled", Any).GetValue(null) &&
+              !(bool)T(type).GetProperty("ConfigWriteCoalescingEnabled", Any).GetValue(null),
+              "Patcher conflict failed to isolate the three overlapping features");
+    }
+
     private static ConfigFile BeginConfig(string name)
     {
         Call("StartupAcceleration", "EndChainloader");
@@ -260,22 +409,25 @@ internal static class RegressionTests
         return (bool)Property(state, "Active") ? (int)Property(state, "Generation") : 0;
     }
 
-    private static void StandardReport()
+    private static void SummaryReport(bool callbacks)
     {
         Call("ProfilerLog", "Initialize");
         string log = (string)T("ProfilerLog").GetProperty("FilePath", Any).GetValue(null);
         try
         {
-            Call("TimelineProfiler", "BeginConnection", "standard fixture", true);
+            Call("TimelineProfiler", "BeginConnection", "summary fixture", true);
             Check(ActiveConnection() != 0 && Token() == 0 &&
                   !(bool)Call("WorkTiming", "Record", 1L, "fixture", "test", 1d, "ok"),
-                "Standard profiling published a detailed work session.");
+                "Summary profiling published a detailed work session.");
+            Call("DeepLobbyAttributionProfiler", "BeginTarget", DeepTarget);
+            Check(StackCount("_activePhases") == (callbacks ? 1 : 0), "Unexpected callback timing policy.");
+            Call("DeepLobbyAttributionProfiler", "EndTarget", DeepTarget);
             var connect = typeof(ZNet).GetMethod("ClientConnect", Any);
             Call("LifecyclePatches", "Enter", connect, Array.Empty<object>());
             Call("LifecyclePatches", "Exit", connect, null);
             var rpc = typeof(ServerSync.ConfigSync).GetMethod("RPC_FromServerConfigSync", Any);
             Check(Harmony.GetPatchInfo(rpc)?.Owners.Contains("sighsorry.LoadTimeProfiler.loading-work") != true,
-                "Standard profiling installed ServerSync timing.");
+                "Summary profiling installed ServerSync timing.");
             Call("TimelineProfiler", "AbortConnection", "fixture rejection");
         }
         finally
@@ -286,35 +438,30 @@ internal static class RegressionTests
         string text = File.ReadAllText(log);
         Check(text.Contains("[Stages]") && text.Contains("Reason: fixture rejection") &&
               text.Contains("Failure detected after ") && text.Contains("Return took "),
-            "Standard report lost failure timing or the stage summary.");
-        Check(!text.Contains("[summary]") && !text.Contains("\t"), "Standard report included detailed tables.");
+            "Summary report lost failure timing or the stage summary.");
+        Check(!text.Contains("[summary]") && !text.Contains("\t"), "Summary report included detailed tables.");
     }
 
-    private static void RunDetailedCases()
+    private static void WithProfiling(string mode, Action test)
     {
-        string path = Path.Combine(scratch, "detailed.cfg");
-        File.WriteAllText(path, "[General]\nDetailedProfilingEnabled = true\nTypeLookupCacheEnabled = false\n");
+        string path = Path.Combine(scratch, mode + ".cfg");
+        File.WriteAllText(path, "[General]\nProfiling = " + mode + "\n");
         Action<string> ignore = _ => { };
         using (var config = (IDisposable)Create(T("ModConfiguration"), path, ignore, ignore))
         {
+            var previous = Field("LoadTimeProfilerPatcher", "_configuration");
+            var enabled = T("LoadTimeProfilerPatcher").GetProperty("ProfilingEnabled", Any).GetValue(null);
             Set("LoadTimeProfilerPatcher", "_configuration", config);
             try
             {
-                Feature("ProfilingEnabled", false);
-                Run("profiling off overrides detailed mode", () =>
-                {
-                    Check(!(bool)T("LoadTimeProfilerPatcher").GetProperty("DetailedProfilingEnabled", Any).GetValue(null) &&
-                          !(bool)Call("TimelineProfiler", "BeginConnection", "disabled", true) && Token() == 0,
-                        "Detailed profiling overrode the master switch.");
-                });
-                Feature("ProfilingEnabled", true);
-                Run("plugin Start instrumentation is installed once", StartInstrumentation);
-                Run("ServerSync receive, nested work, exceptions and reconnect", ConnectionSync);
-                Run("detailed precision, rankings and latest totals", () => HeaderAndRanking(true));
-                Run("tabular reports and stale work", WorkReports);
-                Run("temporary PatchAll timing preserves other owners", PatchAllTiming);
+                Feature("ProfilingEnabled", Property(Property(config, "StartupSettings"), "ProfilingEnabled"));
+                test();
             }
-            finally { Set("LoadTimeProfilerPatcher", "_configuration", null); }
+            finally
+            {
+                Feature("ProfilingEnabled", enabled);
+                Set("LoadTimeProfilerPatcher", "_configuration", previous);
+            }
         }
     }
 
@@ -330,8 +477,8 @@ internal static class RegressionTests
         {
             object startup = Enum.Parse(T("ProfileSession"), "Startup");
             object connection = Enum.Parse(T("ProfileSession"), "Connection");
-            Call("ProfilerLog", "UpdateTotal", startup, 1, "42.23 s");
-            Call("ProfilerLog", "UpdateTotal", connection, 1, "1500.00 s");
+            Call("ProfilerLog", "UpdateTotal", startup, 1, "42.23 s", true);
+            Call("ProfilerLog", "UpdateTotal", connection, 1, "1500.00 s", true);
             object rows = Create(T("ProfileRows"), connection, 1);
             var samples = Enumerable.Range(1, 12).Select(i => ("plugin-" + i.ToString("D2"), 100d * i)).ToArray();
             Invoke(rows, "Ranking", "Ranking fixture", samples);
@@ -339,8 +486,8 @@ internal static class RegressionTests
             Invoke(rows, "Ranking", "Boundary fixture", new[] { ("included", cutoff), ("tiny", cutoff - 0.001d) });
             Invoke(rows, "Line", "Unicode fixture \uD55C\uAE00");
             Invoke(rows, "Write");
-            Call("ProfilerLog", "UpdateTotal", connection, 3, "1.00 s");
-            Call("ProfilerLog", "UpdateTotal", connection, 2, "stale");
+            Call("ProfilerLog", "UpdateTotal", connection, 3, "1.00 s", true);
+            Call("ProfilerLog", "UpdateTotal", connection, 2, "stale", true);
             Call("ProfilerLog", "WriteLine", "append fixture");
         }
         finally { Call("ProfilerLog", "DisposeWriter"); }
@@ -370,6 +517,7 @@ internal static class RegressionTests
         Check(first != 0, "direct load did not start a session");
         Call("LifecyclePatches", "Exit", direct, new InvalidOperationException());
         Check(ActiveConnection() == 0, "failed load left a session open");
+        Check(Field("TypeLookupCache", "_scope") == null, "failed load left the world index active");
         Call("LifecyclePatches", "Enter", transition, Array.Empty<object>());
         int retry = ActiveConnection();
         Call("LifecyclePatches", "Exit", transition, null);
@@ -377,9 +525,16 @@ internal static class RegressionTests
         Check(retry != 0 && retry != first && ActiveConnection() == retry, "transition was restarted by LoadMainScene");
         Call("LifecyclePatches", "Exit", direct, null);
         Call("TimelineProfiler", "CancelConnection", "done");
+        MethodInfo menu = typeof(FejdStartup).GetMethod("Awake", Any);
+        Call("LifecyclePatches", "Enter", menu, Array.Empty<object>());
+        Call("LifecyclePatches", "Exit", menu, null);
+        Check(Field("TypeLookupCache", "_scope") == null, "menu return retained the world index");
         Feature("ProfilingEnabled", false);
         Call("LifecyclePatches", "Enter", direct, Array.Empty<object>());
         Check(ActiveConnection() == 0, "Off started a session");
+        Check(Field("TypeLookupCache", "_scope") != null, "Off disabled automatic type lookup");
+        Call("LifecyclePatches", "Exit", direct, new InvalidOperationException());
+        Check(Field("TypeLookupCache", "_scope") == null, "Off skipped world index cleanup");
     }
 
     private static void ConnectionSync()

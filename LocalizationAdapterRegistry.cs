@@ -205,6 +205,14 @@ internal static class LocalizationAdapterRegistry
         }
     }
 
+    internal static void Stop()
+    {
+        _installed = false;
+        EndStartupScope();
+        try { Harmony.UnpatchSelf(); }
+        catch (Exception ex) { LoadTimeProfilerPatcher.LogWarning("Could not remove localization adapter hooks: " + ex.Message); }
+    }
+
     internal static void AbortStartupScope()
     {
         EndStartupScope();

@@ -17,6 +17,7 @@ internal static class LoadTimeProfilerPatcher
 {
     internal const string ModGUID = "test.terrain";
     internal static bool IsDedicatedServer => false;
+    internal static string? VtmTerrainCacheRoot => null;
     internal static void LogInfo(string message) { }
     internal static void LogWarning(string message) => throw new InvalidOperationException(message);
 }

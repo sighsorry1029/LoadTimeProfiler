@@ -46,21 +46,7 @@ internal static class StartupAcceleration
             _installed = true;
         }
 
-        bool accelerationRequested =
-            LoadTimeProfilerPatcher.StartupAccelerationEnabled;
-        bool boundaryRequired =
-            LoadTimeProfilerPatcher.ProfilingEnabled ||
-            accelerationRequested;
-        if (boundaryRequired)
-        {
-            _boundaryInstalled =
-                InstallChainloaderSafetyFinalizer();
-        }
-
-        if (!accelerationRequested)
-        {
-            return;
-        }
+        _boundaryInstalled = InstallChainloaderSafetyFinalizer();
 
         if (LoadTimeProfilerPatcher.LocalizationCacheEnabled)
         {
@@ -81,7 +67,7 @@ internal static class StartupAcceleration
     internal static void BeginLoadHooks()
     {
         if (!_boundaryInstalled) return;
-        if (LoadTimeProfilerPatcher.TypeLookupCacheEnabled && RuntimeHookInstaller.IsStartupCompletionHookActive())
+        if (RuntimeHookInstaller.IsStartupCompletionHookActive())
             TypeLookupCache.Begin(world: false);
         if (_scopeActive && !LoadTimeProfilerPatcher.IsDedicatedServer &&
             RuntimeHookInstaller.IsStartupCompletionHookActive())
@@ -116,8 +102,7 @@ internal static class StartupAcceleration
                 "External localization producer acceleration stayed fail-open because an exception-safe startup boundary was unavailable.");
         }
 
-        if (LoadTimeProfilerPatcher.StartupAccelerationEnabled &&
-            !_boundaryInstalled)
+        if (!_boundaryInstalled)
         {
             ProfilerLog.WriteWarning(
                 "Startup acceleration scopes were not started because the Chainloader safety boundary is unavailable.");
@@ -137,8 +122,7 @@ internal static class StartupAcceleration
             LocalizationAcceleration.FinalizeLoadedCompatibility();
         }
 
-        if ((_localizationAdapterScopeStarted || LoadTimeProfilerPatcher.TypeLookupCacheEnabled || LoadTimeProfilerPatcher.ObjectNameCacheEnabled) &&
-            !RuntimeHookInstaller.IsStartupCompletionHookActive())
+        if (!RuntimeHookInstaller.IsStartupCompletionHookActive())
         {
             ProfilerLog.WriteWarning(
                 "Startup caches stopped because the startup completion hook was removed.");
@@ -157,6 +141,21 @@ internal static class StartupAcceleration
             _localizationAdapterScopeStarted)
         {
             LocalizationAdapterRegistry.AfterChainloaderStart();
+        }
+    }
+
+    internal static void StopLocalization()
+    {
+        if (_localizationAdaptersInstalled)
+        {
+            _localizationAdaptersInstalled = false;
+            _localizationAdapterScopeStarted = false;
+            LocalizationAdapterRegistry.Stop();
+        }
+        if (_localizationInstalled)
+        {
+            _localizationInstalled = false;
+            LocalizationAcceleration.Uninstall(Harmony);
         }
     }
 

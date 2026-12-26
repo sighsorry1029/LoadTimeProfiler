@@ -60,15 +60,9 @@ internal static class RuntimeHookInstaller
 
             _installed = true;
             bool profiling = LoadTimeProfilerPatcher.ProfilingEnabled;
-            bool localization =
-                LoadTimeProfilerPatcher.LocalizationCacheEnabled;
-            if (!LoadTimeProfilerPatcher.RuntimeInstrumentationNeeded)
-            {
-                return;
-            }
-
             bool needsBoundary = profiling || LoadTimeProfilerPatcher.HarmonyBatchingEnabled;
-            if (needsBoundary || localization) TryPatchPluginConstruction(needsBoundary);
+            if (needsBoundary || LoadTimeProfilerPatcher.LocalizationCacheEnabled || LoadTimeProfilerPatcher.TimeoutProtectionEnabled)
+                TryPatchPluginConstruction(needsBoundary);
 
             PatchLifecycleTargets(
                 startupCompletionOnly: !profiling);
@@ -134,7 +128,7 @@ internal static class RuntimeHookInstaller
                     target,
                     prefix: Highest(
                         typeof(LoadTimeProfilerPluginInitializationPatch),
-                        "LocalizationDiscoveryPrefix"));
+                        "PluginDiscoveryPrefix"));
             }
 
             _pluginConstructionTarget = target;
@@ -150,17 +144,11 @@ internal static class RuntimeHookInstaller
 
     private static void PatchLifecycleTargets(bool startupCompletionOnly)
     {
-        HarmonyMethod? prefix = null;
+        HarmonyMethod prefix;
         HarmonyMethod finalizer;
         try
         {
-            if (!startupCompletionOnly || LoadTimeProfilerPatcher.LoadingHooksEnabled)
-            {
-                prefix = Highest(
-                    typeof(LoadTimeProfilerLifecyclePatch),
-                    "Prefix");
-            }
-
+            prefix = Highest(typeof(LoadTimeProfilerLifecyclePatch), "Prefix");
             finalizer = Lowest(typeof(LoadTimeProfilerLifecyclePatch), "Finalizer");
         }
         catch (Exception ex)

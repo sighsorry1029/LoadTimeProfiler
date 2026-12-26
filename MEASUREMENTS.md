@@ -1,8 +1,6 @@
 # Reading a loading profile
 
-Under `[General]`, leave `ProfilingEnabled = true` for a report. Set `DetailedProfilingEnabled = true` to add diagnostics to the same log. The default is `false`. Setting `ProfilingEnabled = false` disables both levels of timing. Logging, translation caching, automatic config writes, timeout protection and optional config reload have independent settings. Restart after changes to General.
-
-If a test build wrote `ProfilingMode`, an explicit valid `ProfilingEnabled` takes precedence. Otherwise `Off` disables timing and either `Basic` or `Detailed` enables profiling. Only `DetailedProfilingEnabled` opts into extra probes. Old `JsonReportEnabled` and `ObservationSeconds` entries are ignored.
+Choose a `Profiling` mode under `[General]` and restart. `Basic` records the loading stages and plugin timings. `Standard` (the default) adds per-mod callbacks. `Detailed` adds diagnostic tables to the same log. `Off` stops timing. The other features remain independent of the profiling mode.
 
 ## Boundaries
 
@@ -31,27 +29,29 @@ The mod rankings show up to ten entries per group. The minimum is 0.10 seconds i
 
 ## Detailed measurements
 
-In both Debug and Release, `DetailedProfilingEnabled` adds full tables, selected reference probes and a bounded observation period. Standard reports show seconds to two decimal places and detailed reports show six. Display precision does not guarantee clock accuracy. Keep the mode fixed across comparisons.
+In both Debug and Release, `Profiling = Detailed` adds full tables, selected reference probes and a bounded observation period. Standard reports show seconds to two decimal places and detailed reports show six. Display precision does not guarantee clock accuracy. Keep the mode fixed across comparisons.
 
 Elapsed time includes waiting, JIT compilation, garbage collection and instrumentation. Do not sum nested rows or subtract setup costs to predict an uninstrumented run.
 
 ### Comparing startup
 
-With `HarmonyBatchingEnabled` on, eligible registrations can take effect at the end of plugin initialization or plugin loading. On a supported Mono runtime, the first build can also be deferred for Unity instance methods and selected combat, RPC, tooltip and terminal callbacks. This requires an inlining guard and a call site that discards the replacement. New transpilers, IL manipulators, unpatch operations and callers that use the returned method still build immediately. Leave batching off if a plugin needs the new behavior during its own initialization. A failed synchronous replacement can also affect registrations pending on that method. The log reports these failures and batching stops.
+New configurations enable all four `ExperimentalOptimizations` options. Existing selections stay unchanged, so check the saved value before comparing runs.
 
-The same switch enables startup member lookup tables. Only large tables queried repeatedly get a name index. With `ConfigWriteCoalescingEnabled` on, the client can skip BepInEx entry callbacks that only accept changes for another entry. External event handlers still run in subscription order. A change in the subscription list or a conflicting patch makes the dispatcher use the original list when the index cannot be verified. Explicit saves still run immediately.
+With `HarmonyBatching` selected, eligible registrations can take effect at the end of plugin initialization or plugin loading. On a supported Mono runtime, the first build can also be deferred for Unity instance methods and selected combat, RPC, tooltip and terminal callbacks. This requires an inlining guard and a call site that discards the replacement. New transpilers, IL manipulators, unpatch operations and callers that use the returned method still build immediately. Turn batching off if a plugin needs the new behavior during its own initialization. A failed synchronous replacement can also affect registrations pending on that method. The log reports these failures and batching stops.
+
+The same switch enables startup member lookup tables. Only large tables queried repeatedly get a name index. When automatic config saves are batched, the client can skip BepInEx entry callbacks that only accept changes for another entry. External event handlers still run in subscription order. A change in the subscription list or a conflicting patch makes the dispatcher use the original list when the index cannot be verified. Explicit saves still run immediately.
 
 Compare the same settings across launches. Use the queued, flushed and first-build counts to check which optimizations ran. Disable internal timing when measuring end-to-end times with an external timer.
 
 ### Comparing world loads
 
-Keep `ModCallbackProfilingEnabled` the same across runs. It defaults to `true`. With profiling on, turning it off skips installing individual timing hooks for mods on `ObjectDB.Awake` and `ZNetScene.Awake`. The main stage timers, plugin initialization, Update and asset measurements remain available. Restart between runs so the first load pays the same setup costs.
+Use the same `Profiling` mode across runs. `Basic` skips individual timing hooks for mods on `ObjectDB.Awake` and `ZNetScene.Awake`. The main stage timers, plugin initialization, Update and asset measurements remain available. Restart between runs so the first load pays the same setup costs.
 
-Two experimental options default to `false` and apply only to a private solo host.
+Two flags under `ExperimentalOptimizations` apply only to a private solo host.
 
-- `LocalTerrainAccelerationEnabled` uses a spatial grid for large lake searches. On a verified Valheim 1.0.32 build with at least four logical processors, it can use up to eight workers to generate the biome grid. A conflicting calculation patch or an unrecognized loop keeps the original pass.
+- `LocalTerrain` uses a spatial grid for large lake searches. On a verified Valheim 1.0.32 build with at least four logical processors, it can use up to eight workers to generate the biome grid. A conflicting calculation patch or an unrecognized loop keeps the original pass.
 - Eligible private worlds share one replaceable height and biome cache at `LoadTimeProfiler/cache/v1/biome-points.bin` under Valheim's local save directory. This defaults to Unity's persistent data directory and follows `-savedir`. A hit requires matching generator inputs, game and plugin identities, file length, checksum and sampled terrain. A miss recomputes the grid. When a mod patches biome index conversion, the cache stores the inputs to that conversion. Every conversion still runs in order on the loading thread using a temporary 16 MiB grid. The game always builds sectors and owns the result.
-- `LocalSpawnAccelerationEnabled` can request an extra local zone on an idle update if all nearby zones have already been generated. It checks the saved logout position, active area and stable ground before allowing the game's normal spawn checks to run sooner. Game seconds reported for the wait differ from elapsed wall time. A patch on the zone creation path can disable the extra requests independently of the wait check.
+- `LocalSpawn` can request an extra local zone on an idle update if all nearby zones have already been generated. It checks the saved logout position, active area and stable ground before allowing the game's normal spawn checks to run sooner. Game seconds reported for the wait differ from elapsed wall time. A patch on the zone creation path can disable the extra requests independently of the wait check.
 
 The type lookup index covers the remainder of a successful spawn frame. Logout, a failed load or a new load ends the old scope. When comparing runs, record the world, character, installed mods, cache state and options along with the timings.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.8
+
+- Choose `Standard` for loading summaries, `Detailed` for extra per-mod timings and a 10-second follow-up, or `Off` to stop profiling. Loading optimizations and log filtering work independently of profiling.
+- New configurations enable Harmony batching, object name reuse and two private solo-world optimizations: terrain caching and faster spawning at your logout point. Existing selections, including `None`, are preserved.
+- Updated startup, lobby and world reports to make slow stages and plugin work easier to identify. Dedicated server startup is reported separately.
+- Improved configuration handling and compatibility with other startup, localization, logging and timeout mods. Restart after changing `[General]` settings.
+
 ## 1.3.7
 
 - LoadTimeProfiler now keeps up to 20 previous logs beside `BepInEx/LogOutput.log` as `LogOutput_LTP_yyyy-MM-dd_HH-mm-ss.log`. Backups in the old folder stay there. Only files matching the new backup naming pattern count toward the limit.

@@ -89,20 +89,21 @@ internal static class LocalizationAcceleration
         }
         catch (Exception ex)
         {
-            try
-            {
-                harmony.Unpatch(target, HarmonyPatchType.All, harmony.Id);
-                harmony.Unpatch(addWordTarget, HarmonyPatchType.All, harmony.Id);
-            }
-            catch (Exception rollbackException)
-            {
-                ProfilerLog.WriteWarning(
-                    "Localization acceleration rollback warning: " + rollbackException.Message);
-            }
-
-            _installed = false;
+            Uninstall(harmony);
             ProfilerLog.WriteWarning("Localization acceleration disabled: " + ex);
             return false;
+        }
+    }
+
+    internal static void Uninstall(Harmony harmony)
+    {
+        _installed = false;
+        // The startup owner also manages config writes. Only detach its localization targets.
+        foreach (MethodInfo? target in new[] { LoadCsvMethod, AddWordMethod })
+        {
+            if (target == null) continue;
+            try { harmony.Unpatch(target, HarmonyPatchType.All, harmony.Id); }
+            catch (Exception ex) { LoadTimeProfilerPatcher.LogWarning("Could not remove localization hook: " + ex.Message); }
         }
     }
 

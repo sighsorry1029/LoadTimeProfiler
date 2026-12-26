@@ -389,7 +389,7 @@ internal static class TimelineProfiler
         if (detailed) AppendConfiguration(rows, snapshot, reportDataCurrent);
         snapshot.Work?.AppendReport(rows);
         rows.Write();
-        ProfilerLog.UpdateTotal(snapshot.Session, snapshot.Generation, time + status);
+        ProfilerLog.UpdateTotal(snapshot.Session, snapshot.Generation, time + status, snapshot.Result == "completed");
         LoadTimeProfilerPatcher.LogInfo($"{snapshot.Name} profile {snapshot.Result}: {time}. See {ProfilerLog.FilePath}.");
     }
 

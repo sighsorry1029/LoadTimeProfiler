@@ -46,13 +46,15 @@ internal static class LogFilteringTests
         product = Assembly.LoadFrom(args[0]);
         scratch = args[3];
         Run("fresh configuration defaults known mods to errors and warnings", DefaultConfiguration);
-        Run("startup supplements existing server settings and keeps a single logging guide above sorted mods", StartupHelp);
-        Run("editing blank lines around the guide keeps it separate from UI and sorted mod entries", LogGuideSpacing);
-        Run("previous generated instructions are updated without enabling disabled features", PreviousHelp);
+        Run("an existing empty file receives only missing General settings", EmptyConfiguration);
+        Run("startup adds only missing settings and GUIDs at the ends of their sections", StartupHelp);
+        Run("startup and manual mod edits preserve custom spacing around the guide", LogGuideSpacing);
+        Run("complete custom files keep their exact bytes and timestamps", ExistingComments);
         Run("log filtering is startup-only and preserves saved rules across restarts", LogFilteringToggle);
         Run("LogOutput backups work independently of profiling and filtering and apply on restart", LogOutputBackupToggle);
-        Run("profiling switch and old mode fallback", ProfilingSwitch);
-        Run("detailed profiling is opt-in, independent and applied on restart", DetailedProfilingSwitch);
+        Run("profiling modes preserve independent startup and callback settings", ProfilingModes);
+        Run("all experimental flag combinations round-trip without modifying startup settings", ExperimentalModes);
+        Run("malformed enum names and numeric text preserve prior selections", InvalidEnumSettings);
         Run("partial General settings use initial defaults and retain current values", GeneralSchema);
         Run("the DLL exposes one BepInEx patcher contract", SinglePatcherContract);
         Run("invalid initial entries use defaults while valid siblings apply", MalformedStartup);
@@ -70,9 +72,9 @@ internal static class LogFilteringTests
         Run("malformed section headers end the previous section for reading and editing", MalformedSectionBoundaries);
         Run("unchanged entry diagnostics are not repeated by reload or UI edits", DiagnosticDeduplication);
         Run("UI mod edits preserve unrelated entries and comments", UiModEntries);
-        Run("loaded mod defaults are sorted, safe and share UI edits", LoadedModEntries);
-        Run("startup preserves duplicate precedence and skips unchanged files", ExistingModEntries);
-        Run("new mod sections respect section boundaries and edited files", MissingModSection);
+        Run("new mod defaults use safe names and preserve existing labels and UI changes", LoadedModEntries);
+        Run("startup sorts only new GUIDs in the last mod section and preserves duplicates", ExistingModEntries);
+        Run("existing files gain a mod section only when new rules are needed", MissingModSection);
         Run("invalid UI values leave the file and snapshot unchanged", UiInvalidValues);
         Run("UI file failures leave the file and snapshot unchanged", UiFileFailures);
         Run("UI saves serialize with reload and publish each change once", UiReloadConcurrency);
@@ -134,10 +136,12 @@ internal static class LogFilteringTests
         catch (Exception ex) { failures++; Console.WriteLine("FAIL " + name + ": " + ex.GetBaseException()); }
     }
     private static string PathFor(string name) => Path.Combine(scratch, name + ".cfg");
-    private static string Config(string mods = "", bool profiling = true, bool localization = true,
-        bool coalescing = true, double timeout = 120, bool autoReload = false) =>
-        "[General]\nProfilingEnabled = " + profiling +
-        "\nLocalizationCacheEnabled = " + localization + "\nConfigWriteCoalescingEnabled = " + coalescing +
+    private static object Mode(string name) => Enum.Parse(T("ProfilingMode"), name);
+    private static object Optimizations(int bits) => Enum.ToObject(T("ExperimentalOptimizations"), bits);
+    private static string Config(string mods = "", string profiling = "Standard", string experiments = "None",
+        double timeout = 120, bool autoReload = false) =>
+        "[General]\nProfiling = " + profiling +
+        "\nExperimentalOptimizations = " + experiments +
         "\nConfigAutoReloadEnabled = " + autoReload +
         "\nTimeoutProtectionSeconds = " + timeout.ToString(System.Globalization.CultureInfo.InvariantCulture) +
         "\n\n[Logging.Mods]\n" + mods;
@@ -209,7 +213,7 @@ internal static class LogFilteringTests
     private static void LogOutputBackupToggle()
     {
         string path = PathFor("log-output-backup");
-        const string otherSettings = "ProfilingEnabled = false\nLogFilteringEnabled = false\n[Logging.Mods]\nmod.fixture = None\n";
+        const string otherSettings = "Profiling = Off\nLogFilteringEnabled = false\n[Logging.Mods]\nmod.fixture = None\n";
         File.WriteAllText(path, "[General]\n" + otherSettings);
         string initial;
         int notices = 0;
@@ -236,12 +240,34 @@ internal static class LogFilteringTests
             Check(!(bool)Value(Value(config, "StartupSettings"), "LogOutputBackupEnabled") &&
                 File.ReadAllText(path) == initial.Replace("LogOutputBackupEnabled = true", "LogOutputBackupEnabled = false"),
                 "Default insertion replaced the saved opt-out or changed another setting.");
-            File.WriteAllText(path, "[General]\nLogOutputBackupEnabled = invalid\nProfilingEnabled = true\n");
+            File.WriteAllText(path, "[General]\nLogOutputBackupEnabled = invalid\nProfiling = Standard\n");
             Reload(config);
             Check(!(bool)Value(Snapshot(config), "LogOutputBackupEnabled") && (bool)Value(Snapshot(config), "ProfilingEnabled"),
                 "An invalid backup value should retain its last value while other settings reload.");
         }
         finally { DisposeConfig(config); }
+    }
+
+    private static string[] ContentLines(string text) =>
+        text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim()).Where(line => line.Length > 0).ToArray();
+
+    private const string DefaultOptimizationsLine = "ExperimentalOptimizations = HarmonyBatching, ObjectNames, LocalSpawn, LocalTerrain";
+    private static readonly string[] DefaultSettings = {
+        "Profiling = Standard", DefaultOptimizationsLine, "ConfigAutoReloadEnabled = false",
+        "LogFilteringEnabled = true", "LogOutputBackupEnabled = true", "TimeoutProtectionSeconds = 120"
+    };
+
+    private static void CheckGeneratedSettings(string text, params string[] expected)
+    {
+        string[] lines = ContentLines(text);
+        Check(lines.Length == expected.Length * 2, "Unexpected settings or extra comments were generated.");
+        foreach (string setting in expected)
+        {
+            int index = Array.IndexOf(lines, setting);
+            Check(index > 0 && lines[index - 1].StartsWith("#", StringComparison.Ordinal) && lines[index - 1].Length > 1,
+                "Missing setting or help for " + setting);
+        }
     }
 
     private static void DefaultConfiguration()
@@ -252,19 +278,23 @@ internal static class LogFilteringTests
         {
             Check(File.Exists(path), "The initial default file was not created.");
             string generated = File.ReadAllText(path);
-            Check(generated.Contains("[General]") && generated.Contains("ProfilingEnabled = true") &&
-                generated.Contains("DetailedProfilingEnabled = false") &&
-                generated.Contains("ModCallbackProfilingEnabled = true") &&
-                generated.Contains("TypeLookupCacheEnabled = true") && generated.Contains("HarmonyBatchingEnabled = false") &&
-                generated.Contains("ObjectNameCacheEnabled = false") && generated.Contains("LocalSpawnAccelerationEnabled = false") &&
-                generated.Contains("LocalTerrainAccelerationEnabled = false") &&
-                !generated.Contains("ProfilingMode") && !generated.Contains("JsonReportEnabled") && !generated.Contains("ObservationSeconds") &&
-                generated.Contains("ConfigAutoReloadEnabled = false") && generated.Contains("LogFilteringEnabled = true") &&
-                generated.Contains("LogOutputBackupEnabled = true") && generated.Contains("# Available log groups"),
-                "The generated configuration does not use the General schema.");
+            int general = generated.IndexOf("[General]", StringComparison.Ordinal);
+            int logging = generated.IndexOf("\n[Logging.Mods]", StringComparison.Ordinal);
+            Check(general >= 0 && logging > general, "The fresh file lacks the General or Logging.Mods section.");
+            int start = general + "[General]".Length;
+            CheckGeneratedSettings(generated.Substring(start, logging - start), DefaultSettings);
+            string guide = generated.Substring(logging);
+            Check(ContentLines(guide).Count(line => line == "# Available log groups") == 1 &&
+                guide.Contains("# Errors = Fatal + Error") && guide.Contains("# Warnings = Warning") &&
+                guide.Contains("# Information = Message + Info") && guide.Contains("# Debug = Debug") &&
+                guide.Contains("# Default: Errors, Warnings") &&
+                guide.Contains("# All groups: Errors, Warnings, Information, Debug") && guide.Contains("# Use None"),
+                "Fresh logging instructions are incomplete.");
             UiSet(config, "EnsureModEntries", (object)null);
             Check(File.ReadAllText(path) == generated, "New defaults needed a second pass to complete the file.");
             object snapshot = Snapshot(config);
+            Check(Equals(Value(Value(config, "StartupSettings"), "ExperimentalOptimizations"), Optimizations(15)),
+                "A fresh configuration did not start with all four optimizations selected.");
             Check(!(bool)Value(snapshot, "ConfigAutoReloadEnabled"), "Automatic reload of other mods must be opt-in.");
             Check(Equals(Invoke(config, "GetModLogGroups", "new.mod"), Groups(3)), "Unconfigured mod defaults are not Errors + Warnings.");
             Check(Allows(snapshot, "new.mod", LogLevel.Fatal) && Allows(snapshot, "new.mod", LogLevel.Warning) &&
@@ -275,25 +305,6 @@ internal static class LogFilteringTests
             object second = NewConfig(secondPath);
             try { Check(File.ReadAllBytes(path).SequenceEqual(File.ReadAllBytes(secondPath)), "Default text depends on creation time or path."); }
             finally { DisposeConfig(second); }
-            UiSet(config, "SetSettingValue", "General", "HarmonyBatchingEnabled", true);
-            UiSet(config, "SetSettingValue", "General", "ModCallbackProfilingEnabled", false);
-            UiSet(config, "SetSettingValue", "General", "ObjectNameCacheEnabled", true);
-            UiSet(config, "SetSettingValue", "General", "LocalSpawnAccelerationEnabled", true);
-            UiSet(config, "SetSettingValue", "General", "LocalTerrainAccelerationEnabled", true);
-            UiSet(config, "SetSettingValue", "General", "TypeLookupCacheEnabled", false);
-            Check((bool)Value(Snapshot(config), "HarmonyBatchingEnabled") &&
-                  !(bool)Value(Snapshot(config), "ModCallbackProfilingEnabled") &&
-                  (bool)Value(Value(config, "StartupSettings"), "ModCallbackProfilingEnabled") &&
-                  (bool)Value(Snapshot(config), "ObjectNameCacheEnabled") &&
-                  (bool)Value(Snapshot(config), "LocalSpawnAccelerationEnabled") &&
-                  (bool)Value(Snapshot(config), "LocalTerrainAccelerationEnabled") &&
-                  !(bool)Value(Value(config, "StartupSettings"), "LocalTerrainAccelerationEnabled") &&
-                  !(bool)Value(Value(config, "StartupSettings"), "ObjectNameCacheEnabled") &&
-                  !(bool)Value(Value(config, "StartupSettings"), "LocalSpawnAccelerationEnabled") &&
-                  !(bool)Value(Snapshot(config), "TypeLookupCacheEnabled") &&
-                  !(bool)Value(Value(config, "StartupSettings"), "HarmonyBatchingEnabled") &&
-                  (bool)Value(Value(config, "StartupSettings"), "TypeLookupCacheEnabled"),
-                "A UI edit changed the running startup acceleration policy.");
             File.WriteAllText(path, Config().Replace("\n\n[Logging.Mods]\n", ""));
             Reload(config);
             Check(Equals(Invoke(config, "GetModLogGroups", "new.mod"), Groups(3)), "An omitted optional mod section changed defaults.");
@@ -301,49 +312,52 @@ internal static class LogFilteringTests
         finally { DisposeConfig(config); }
     }
 
+    private static void EmptyConfiguration()
+    {
+        string path = PathFor("empty-existing");
+        File.WriteAllBytes(path, new byte[0]);
+        object config = NewConfig(path);
+        try
+        {
+            UiSet(config, "EnsureModEntries", new Dictionary<string, string> { { "[invalid]", "Ignored" } });
+            string text = File.ReadAllText(path).TrimStart();
+            Check(text.StartsWith("[General]", StringComparison.Ordinal), "An existing empty file lacks General settings.");
+            CheckGeneratedSettings(text.Substring("[General]".Length), DefaultSettings);
+        }
+        finally { DisposeConfig(config); }
+    }
+
     private static void StartupHelp()
     {
         string path = PathFor("server-help");
-        const string originalBlock = "## Create startup and per-mod timing reports.\r\n# Setting type: Boolean\r\n" +
-            "# Default value: true\r\nProfilingEnabled = false\r\n";
-        const string properties = "# Server notes\r\nLogOutputBackupEnabled  =  false\r\nLogFilteringEnabled = true\r\n";
-        string original = "[General]\r\n" + properties + originalBlock + "TimeoutProtectionSeconds = 175.5\r\n" +
-            "Unknown = local\r\n[Logging.Mods]\r\n\r\n# Mod: Warrior_Legacy\r\nDre.Warrior = Information, Debug\r\n" +
-            "; keep my note\r\nDre.Hunter = None\r\n[Other]\r\nLogOutputBackupEnabled = true";
-        File.WriteAllText(path, original, new System.Text.UTF8Encoding(true));
-        var mods = new Dictionary<string, string> { { "Dre.Warrior", "Warrior_Legacy" }, { "Dre.Artisan", "Artisan" } };
+        const string general = "[General]\r\n# Server notes\r\nLogOutputBackupEnabled  =  false\r\nLogFilteringEnabled = true\r\n" +
+            "## Create startup and per-mod timing reports.\r\n# Setting type: ProfilingMode\r\n" +
+            "# Default value: Standard\r\nProfiling = Off\r\n[General]\r\nProfiling = invalid\r\n" +
+            "TimeoutProtectionSeconds = 175.5\r\nUnknown = local\r\n; keep the tail\t\r\n";
+        const string logging = "[Logging.Mods]\r\n\r\n# Mod: Warrior_Legacy\r\nDre.Warrior = Information, Debug\r\n" +
+            "; keep my note\r\nDre.Hunter = None\r\n";
+        const string other = "[Other]\r\nLogOutputBackupEnabled = true";
+        File.WriteAllText(path, general + logging + other, new System.Text.UTF8Encoding(true));
+        var mods = new Dictionary<string, string> { { "Dre.Warrior", "Renamed" }, { "Dre.Artisan", "Artisan" } };
         object config = NewConfig(path);
         try
         {
             UiSet(config, "EnsureModEntries", mods);
             string text = File.ReadAllText(path);
-            Check(text.Contains(originalBlock) && text.Contains("# Server notes\r\n") &&
-                text.Contains("LogOutputBackupEnabled  =  false\r\n") && text.Contains("TimeoutProtectionSeconds = 175.5\r\n") &&
-                text.Contains("Unknown = local\r\n") && text.EndsWith("[Other]\r\nLogOutputBackupEnabled = true", StringComparison.Ordinal) &&
-                text.Contains("ConfigAutoReloadEnabled = false\r\n") && text.Contains("LocalizationCacheEnabled = true\r\n") &&
-                text.Contains("ConfigWriteCoalescingEnabled = true\r\n") && !text.Replace("\r\n", "").Contains("\n"),
-                "Supplementing descriptions lost existing values, comments or CRLF.");
-            Check(text.Contains("[Logging.Mods]\r\n# Available log groups\r\n") &&
-                text.Contains("# Errors = Fatal + Error") && text.Contains("# Warnings = Warning") &&
-                text.Contains("# Information = Message + Info") && text.Contains("# Debug = Debug") &&
-                text.Contains("# Default: Errors, Warnings\r\n") &&
-                text.Contains("# All groups: Errors, Warnings, Information, Debug\r\n") && text.Contains("# Use None") &&
-                text.Contains("; keep my note\r\nDre.Hunter = None") &&
-                text.Contains("# Mod: Warrior_Legacy\r\nDre.Warrior = Information, Debug") &&
-                text.IndexOf("# Available log groups", StringComparison.Ordinal) < text.IndexOf("Dre.Artisan =", StringComparison.Ordinal),
-                "The legend or a custom rule was lost during sorting.");
+            int logStart = text.IndexOf(logging, StringComparison.Ordinal);
+            Check(text.StartsWith(general, StringComparison.Ordinal) && logStart > general.Length &&
+                text.EndsWith(other, StringComparison.Ordinal) && !text.Replace("\r\n", "").Contains("\n") &&
+                File.ReadAllBytes(path).Take(3).SequenceEqual(new byte[] { 239, 187, 191 }),
+                "Startup changed an existing section, comment, label, BOM or CRLF.");
+            CheckGeneratedSettings(text.Substring(general.Length, logStart - general.Length),
+                "ConfigAutoReloadEnabled = false", DefaultOptimizationsLine);
+            int modStart = logStart + logging.Length;
+            Check(ContentLines(text.Substring(modStart, text.Length - other.Length - modStart)).SequenceEqual(
+                new[] { "# Mod: Artisan", "Dre.Artisan = Errors, Warnings" }),
+                "Only the new mod's label and default rule should be added.");
             Check(!(bool)Value(Snapshot(config), "ProfilingEnabled") && !(bool)Value(Snapshot(config), "LogOutputBackupEnabled") &&
                 Equals(Invoke(config, "GetModLogGroups", "Dre.Warrior"), Groups(12)) &&
                 Equals(Invoke(config, "GetModLogGroups", "Dre.Hunter"), Groups(0)), "Startup changed local policy.");
-            UiSet(config, "SetModLogGroups", "Dre.New", Groups(15));
-            UiSet(config, "EnsureModEntries", mods);
-            byte[] bytes = File.ReadAllBytes(path);
-            UiSet(config, "EnsureModEntries", mods);
-            Check(bytes.Take(3).SequenceEqual(new byte[] { 239, 187, 191 }) && bytes.SequenceEqual(File.ReadAllBytes(path)) &&
-                File.ReadAllLines(path).Count(line => line == "# Available log groups") == 1 &&
-                File.ReadAllText(path).Contains("[Logging.Mods]\r\n# Available log groups\r\n") &&
-                File.ReadAllText(path).Contains("Dre.New = Errors, Warnings, Information, Debug"),
-                "A UI insertion or repeat startup displaced or duplicated the guide.");
         }
         finally { DisposeConfig(config); }
     }
@@ -354,114 +368,153 @@ internal static class LogFilteringTests
         object config = NewConfig(path);
         try
         {
-            var mods = new Dictionary<string, string> { { "z", "Zulu" } };
+            string guide = File.ReadAllText(path).Replace("\r\n", "\n").TrimEnd()
+                .Replace("[Logging.Mods]\n", "[Logging.Mods]\n\n");
+            string original = guide + "\n# Mod: Zulu\nz = Errors, Warnings\n";
+            File.WriteAllText(path, original);
+            var mods = new Dictionary<string, string> { { "z", "Zulu" }, { "a", "Alpha" } };
             UiSet(config, "EnsureModEntries", mods);
-            string text = File.ReadAllText(path).Replace("\r\n", "\n");
-            File.WriteAllText(path, text.Replace("\n\n# Mod: Zulu", "\n# Mod: Zulu"));
-            mods.Add("a", "Alpha");
-            UiSet(config, "EnsureModEntries", mods);
-            text = File.ReadAllText(path);
-            Check(text.Contains("unchanged.\n\n# Mod: Alpha\na = Errors, Warnings"),
-                "The first mod carried the guide along during sorting.");
-            File.WriteAllText(path, text.Replace("[Logging.Mods]\n", "[Logging.Mods]\n\n"));
-            UiSet(config, "SetModLogGroups", "b", Groups(0));
-            UiSet(config, "EnsureModEntries", mods);
-            text = File.ReadAllText(path);
-            Check(File.ReadAllLines(path).Count(line => line == "# Available log groups") == 1 &&
-                text.Contains("[Logging.Mods]\n# Available log groups") && text.Contains("b = None"),
-                "The UI inserted a new rule before the guide and duplicated it at startup.");
-        }
-        finally { DisposeConfig(config); }
-    }
-
-    private static void PreviousHelp()
-    {
-        string path = PathFor("previous-help");
-        File.WriteAllText(path, "[General]\nProfilingMode = Off\n" +
-            "# Clients and local hosts keep the last 20 LogOutput.log backups in BepInEx/config/LoadTimeProfiler/LogOutput/.\n" +
-            "# Takes effect on the next launch. Turning this off keeps existing backups.\nLogOutputBackupEnabled = false\n" +
-            "[Logging.Mods]\n# Exact, case-sensitive plugin GUIDs. Unlisted plugins use Errors, Warnings.\n" +
-            "# Groups: Errors (Fatal + Error), Warnings, Information (Message + Info), Debug.\n" +
-            "# Use None to disable a mod's default logger; combine group names with commas.\n" +
-            "# Unity and unattributed/custom loggers pass through unchanged.\n" +
-            "# Loaded plugins are listed at startup. Existing rules are retained.\n\n# personal comment\nDre.Test = None\n");
-        object config = NewConfig(path);
-        try
-        {
-            UiSet(config, "EnsureModEntries", (object)null);
             string text = File.ReadAllText(path);
-            Check(!text.Contains("config/LoadTimeProfiler/LogOutput") && !text.Contains("# Groups:") &&
-                text.Contains("20 backups of LogOutput.log in BepInEx/") && text.Contains("# Available log groups\n") &&
-                text.Contains("ProfilingMode = Off\n") && text.Contains("ProfilingEnabled = false\n") &&
-                text.Contains("LogOutputBackupEnabled = false\n") && text.Contains("# personal comment\nDre.Test = None\n"),
-                "Older default instructions were left stale or opted-out settings changed.");
-            UiSet(config, "EnsureModEntries", (object)null);
-            Check(File.ReadAllText(path) == text, "Updated instructions were not stable.");
+            Check(text.StartsWith(original, StringComparison.Ordinal) &&
+                ContentLines(text.Substring(original.Length)).SequenceEqual(new[] { "# Mod: Alpha", "a = Errors, Warnings" }),
+                "Registration moved the existing guide or inserted a new row before the old one.");
+            UiSet(config, "SetModLogGroups", "b", Groups(0));
+            string edited = File.ReadAllText(path);
+            Check(edited.StartsWith(guide, StringComparison.Ordinal) && ContentLines(edited.Substring(guide.Length)).First() == "b = None",
+                "A manual edit should still insert the new row directly after the existing guide.");
+            UiSet(config, "EnsureModEntries", mods);
+            Check(File.ReadAllText(path) == edited, "Startup reformatted a manually edited file.");
         }
         finally { DisposeConfig(config); }
     }
 
-    private static void ProfilingSwitch()
+    private static void ExistingComments()
     {
-        string path = PathFor("switch");
-        string old = "[General]\nProfilingMode = off\nJsonReportEnabled = false\nObservationSeconds = 0\n";
-        File.WriteAllText(path, old);
+        string path = PathFor("existing-comments");
+        File.WriteAllText(path, "[General]\n# Use my local defaults.\nProfiling = Off\nExperimentalOptimizations = invalid\n" +
+            "ConfigAutoReloadEnabled = false\nLogFilteringEnabled = true\n# Preserve this note.\nLogOutputBackupEnabled = false\n" +
+            "TimeoutProtectionSeconds = \t\n[Logging.Mods]\n# Available log groups\n# Local instructions.\n" +
+            "# Mod: Original\nDre.Test = None\nDre.Invalid = invalid\nDre.Empty =", new System.Text.UTF8Encoding(true));
+        byte[] bytes = File.ReadAllBytes(path);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.Date.AddDays(-1));
+        DateTime stamp = File.GetLastWriteTimeUtc(path);
         object config = NewConfig(path);
         try
         {
-            Check(!(bool)Value(Snapshot(config), "ProfilingEnabled"), "Old opt-out ignored.");
-            Check(File.ReadAllText(path) == old, "Reading an old file rewrote it.");
-            UiSet(config, "SetSettingValue", "General", "ProfilingEnabled", true);
-            Check((bool)Value(Snapshot(config), "ProfilingEnabled") && File.ReadAllText(path).Contains("ProfilingMode = off"),
-                "UI switch did not override the old mode while retaining unrelated lines.");
-            void Verify(string entries, bool expected)
-            {
-                File.WriteAllText(path, "[General]\n" + entries + "\n");
-                Reload(config);
-                Check((bool)Value(Snapshot(config), "ProfilingEnabled") == expected, "Unexpected switch for " + entries);
-            }
-            Verify("ProfilingEnabled = false\nProfilingMode = Detailed", false);
-            Verify("ProfilingMode = Basic", true);
-            Verify("ProfilingMode = Detailed\nProfilingEnabled = false", false);
-            Verify("ProfilingMode = detailed\nProfilingEnabled = invalid", true);
-            Verify("ProfilingMode = Off", false);
-            Verify("ProfilingMode = 0\nJsonReportEnabled = true\nObservationSeconds = 100", false);
+            UiSet(config, "EnsureModEntries", new Dictionary<string, string> {
+                { "Dre.Test", "Changed" }, { "Dre.Invalid", "New Name" }, { "Dre.Empty", "Empty" }
+            });
+            Check(File.GetLastWriteTimeUtc(path) == stamp && File.ReadAllBytes(path).SequenceEqual(bytes),
+                "An existing setting, invalid value, label or custom legend caused an unnecessary rewrite.");
+            Check(Equals(Value(Value(config, "StartupSettings"), "ExperimentalOptimizations"), Optimizations(15)),
+                "An invalid initial entry in a readable file should use the default optimizations.");
         }
         finally { DisposeConfig(config); }
     }
 
-    private static void DetailedProfilingSwitch()
+    private static void ProfilingModes()
     {
-        string path = PathFor("detailed-switch");
-        const string oldHelp = "# Record detailed loading times and observe 10 seconds after loading.";
-        File.WriteAllText(path, "[General]\n" + oldHelp +
-            "\nProfilingEnabled = false\nModCallbackProfilingEnabled = false\n");
-        int notices = 0;
-        object config = NewConfig(path, _ => Interlocked.Increment(ref notices));
+        string path = PathFor("profiling");
+        const string previousKeys = "[General]\nProfilingMode = Off\nProfilingEnabled = false\nDetailedProfilingEnabled = true\n" +
+            "ModCallbackProfilingEnabled = false\nLocalizationCacheEnabled = false\nTypeLookupCacheEnabled = false\n" +
+            "ConfigWriteCoalescingEnabled = false\nHarmonyBatchingEnabled = false\nObjectNameCacheEnabled = false\n" +
+            "LocalSpawnAccelerationEnabled = false\nLocalTerrainAccelerationEnabled = false\n";
+        File.WriteAllText(path, previousKeys);
+        object config = NewConfig(path);
         try
         {
-            UiSet(config, "EnsureModEntries", (object)null);
-            string generated = File.ReadAllText(path);
-            Check(!generated.Contains(oldHelp) && generated.Contains("DetailedProfilingEnabled = false\n"),
-                "A prior config retained incorrect help or opted in to diagnostics.");
-            UiSet(config, "SetSettingValue", "General", "DetailedProfilingEnabled", true);
-            Check(notices == 1 && (bool)Invoke(config, "GetSettingValue", "General", "DetailedProfilingEnabled") &&
-                !(bool)Value(Value(config, "StartupSettings"), "DetailedProfilingEnabled"),
-                "Saving the detailed preference should require a restart.");
+            Check(T("ProfilingMode").IsPublic && T("ProfilingMode").IsEnum &&
+                !T("ProfilingMode").IsDefined(typeof(FlagsAttribute), false), "Profiling must be a public choice enum.");
+            object startup = Value(config, "StartupSettings");
+            Check(Equals(Value(startup, "Profiling"), Mode("Standard")) &&
+                Equals(Value(startup, "ExperimentalOptimizations"), Optimizations(15)) &&
+                File.ReadAllText(path) == previousKeys, "Retired keys were interpreted or migrated.");
+            foreach (string name in new[] { "Off", "Basic", "Detailed", "Standard" })
+            {
+                UiSet(config, "SetSettingValue", "General", "Profiling", Mode(name));
+                object current = Snapshot(config);
+                Check(Equals(Invoke(config, "GetSettingValue", "General", "Profiling"), Mode(name)) &&
+                    File.ReadAllLines(path).Contains("Profiling = " + name), "Profiling did not save " + name);
+                Check((bool)Value(current, "ProfilingEnabled") == (name != "Off") &&
+                    (bool)Value(current, "DetailedProfilingEnabled") == (name == "Detailed") &&
+                    (bool)Value(current, "ModCallbackProfilingEnabled") == (name == "Standard" || name == "Detailed"),
+                    "Wrong set of measurements for " + name);
+                Check(ReferenceEquals(startup, Value(config, "StartupSettings")) &&
+                    Equals(Value(startup, "Profiling"), Mode("Standard")), "UI applied profiling without restart.");
+            }
         }
         finally { DisposeConfig(config); }
+    }
 
-        config = NewConfig(path);
+    private static void ExperimentalModes()
+    {
+        string path = PathFor("experiments");
+        string[] names = { "HarmonyBatching", "ObjectNames", "LocalSpawn", "LocalTerrain" };
+        Type flags = T("ExperimentalOptimizations");
+        Check(flags.IsPublic && flags.IsEnum && flags.IsDefined(typeof(FlagsAttribute), false),
+            "Experimental settings must be public flags.");
+        File.WriteAllText(path, "[General]\n# Keep my selections\n" + string.Join("\n", DefaultSettings) + "\n");
+        object config = NewConfig(path);
         try
         {
             object startup = Value(config, "StartupSettings");
-            Check((bool)Value(startup, "DetailedProfilingEnabled") && !(bool)Value(startup, "ProfilingEnabled") &&
-                !(bool)Value(startup, "ModCallbackProfilingEnabled"),
-                "The saved detail preference or one of the independent switches changed on restart.");
-            File.WriteAllText(path, "[General]\nDetailedProfilingEnabled = invalid\nProfilingEnabled = true\n");
-            Reload(config);
-            Check((bool)Value(Snapshot(config), "DetailedProfilingEnabled") && (bool)Value(Snapshot(config), "ProfilingEnabled"),
-                "Invalid detail value lost the previous preference or blocked another edit.");
+            for (int bits = 0; bits < 16; bits++)
+            {
+                object value = Optimizations(bits);
+                string expected = bits == 0 ? "None" : string.Join(", ", names.Where((name, i) => (bits & (1 << i)) != 0));
+                UiSet(config, "SetSettingValue", "General", "ExperimentalOptimizations", value);
+                Check(File.ReadAllLines(path).Contains("ExperimentalOptimizations = " + expected) &&
+                    Equals(Invoke(config, "GetSettingValue", "General", "ExperimentalOptimizations"), value),
+                    "Wrong experimental setting for bits " + bits);
+                byte[] saved = File.ReadAllBytes(path);
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.Date.AddDays(-1));
+                DateTime stamp = File.GetLastWriteTimeUtc(path);
+                object reopened = NewConfig(path);
+                try
+                {
+                    Check(Equals(Value(Value(reopened, "StartupSettings"), "ExperimentalOptimizations"), value),
+                        "Experimental settings changed on restart for bits " + bits);
+                    UiSet(reopened, "EnsureModEntries", (object)null);
+                    Check(File.GetLastWriteTimeUtc(path) == stamp && File.ReadAllBytes(path).SequenceEqual(saved) &&
+                        File.ReadAllText(path).Contains("# Keep my selections"),
+                        "Startup rewrote an explicit optimization choice or comment for bits " + bits);
+                }
+                finally { DisposeConfig(reopened); }
+            }
+            Check(ReferenceEquals(startup, Value(config, "StartupSettings")) &&
+                Equals(Value(startup, "ExperimentalOptimizations"), Optimizations(15)),
+                "UI applied experimental settings without restart.");
+        }
+        finally { DisposeConfig(config); }
+    }
+
+    private static void InvalidEnumSettings()
+    {
+        string path = PathFor("invalid-enums");
+        File.WriteAllText(path, Config(profiling: "Basic", experiments: "ObjectNames, LocalTerrain"));
+        int warnings = 0;
+        object config = NewConfig(path, warning: _ => Interlocked.Increment(ref warnings));
+        try
+        {
+            foreach (string invalid in new[] { "Unknown", "0", "2", "15", "-1", "1000", "Standard, Detailed" })
+            {
+                string text = Config(profiling: invalid, experiments: invalid, timeout: 70);
+                File.WriteAllText(path, text);
+                Reload(config);
+                object current = Snapshot(config);
+                Check(Equals(Value(current, "Profiling"), Mode("Basic")) &&
+                    Equals(Value(current, "ExperimentalOptimizations"), Optimizations(10)) &&
+                    (float)Value(current, "TimeoutProtectionSeconds") == 70f && File.ReadAllText(path) == text,
+                    "Invalid enum text replaced the prior selection or blocked another valid key: " + invalid);
+            }
+            foreach (string invalid in new[] { "LocalSpawn, Bogus", "HarmonyBatching, 4" })
+            {
+                File.WriteAllText(path, Config(profiling: "Detailed", experiments: invalid));
+                Reload(config);
+                Check(Equals(Value(Snapshot(config), "ExperimentalOptimizations"), Optimizations(10)) &&
+                    Equals(Value(Snapshot(config), "Profiling"), Mode("Detailed")), "Partially invalid flags were accepted.");
+            }
+            Check(warnings > 0, "Invalid enum values produced no warning.");
         }
         finally { DisposeConfig(config); }
     }
@@ -469,26 +522,25 @@ internal static class LogFilteringTests
     private static void GeneralSchema()
     {
         string path = PathFor("general-schema");
-        string original = "[General]\nProfilingEnabled = false\n[Logging.Mods]\nmod.fixture = Information\n";
+        string original = "[General]\nProfiling = Off\n[Logging.Mods]\nmod.fixture = Information\n";
         File.WriteAllText(path, original);
         object config = NewConfig(path);
         try
         {
             object initial = Snapshot(config);
-            Check(!(bool)Value(initial, "ProfilingEnabled") && (bool)Value(initial, "LocalizationCacheEnabled") &&
-                (bool)Value(initial, "ConfigWriteCoalescingEnabled") && !(bool)Value(initial, "ConfigAutoReloadEnabled") &&
+            Check(!(bool)Value(initial, "ProfilingEnabled") && Equals(Value(initial, "ExperimentalOptimizations"), Optimizations(15)) &&
+                !(bool)Value(initial, "ConfigAutoReloadEnabled") &&
                 (float)Value(initial, "TimeoutProtectionSeconds") == 120f && Allows(initial, "mod.fixture", LogLevel.Info),
                 "Partial initial General settings did not combine valid values with per-setting defaults.");
             Check(File.ReadAllText(path) == original, "Reading a partial configuration filled or rewrote missing keys.");
-            File.WriteAllText(path, Config("mod.fixture = Information\n", profiling: false, localization: false,
-                coalescing: false, timeout: 45, autoReload: true));
+            File.WriteAllText(path, Config("mod.fixture = Information\n", profiling: "Off", experiments: "ObjectNames", timeout: 45, autoReload: true));
             Reload(config);
-            string partial = "[General]\nProfilingEnabled = true\nConfigAutoReloadEnabled = sometimes\n[Logging.Mods]\nmod.fixture = Debug\n";
+            string partial = "[General]\nProfiling = Standard\nConfigAutoReloadEnabled = sometimes\n[Logging.Mods]\nmod.fixture = Debug\n";
             File.WriteAllText(path, partial);
             Reload(config);
             object latest = Snapshot(config);
-            Check((bool)Value(latest, "ProfilingEnabled") && !(bool)Value(latest, "LocalizationCacheEnabled") &&
-                !(bool)Value(latest, "ConfigWriteCoalescingEnabled") && (bool)Value(latest, "ConfigAutoReloadEnabled") &&
+            Check((bool)Value(latest, "ProfilingEnabled") && Equals(Value(latest, "ExperimentalOptimizations"), Optimizations(2)) &&
+                (bool)Value(latest, "ConfigAutoReloadEnabled") &&
                 (float)Value(latest, "TimeoutProtectionSeconds") == 45f && Allows(latest, "mod.fixture", LogLevel.Debug),
                 "Missing or invalid General keys discarded prior values or blocked valid siblings.");
             Check(ReferenceEquals(initial, Value(config, "StartupSettings")) && File.ReadAllText(path) == partial,
@@ -551,9 +603,10 @@ internal static class LogFilteringTests
             object startup = Value(config, "StartupSettings");
             long revision = Convert.ToInt64(Value(Snapshot(config), "Revision"));
             object[][] changes = {
-                new object[] { "General", "ProfilingEnabled", false },
-                new object[] { "General", "LocalizationCacheEnabled", false },
-                new object[] { "General", "ConfigWriteCoalescingEnabled", false },
+                new object[] { "General", "Profiling", Mode("Off") },
+                new object[] { "General", "ExperimentalOptimizations", Optimizations(5) },
+                new object[] { "General", "LogFilteringEnabled", false },
+                new object[] { "General", "LogOutputBackupEnabled", false },
                 new object[] { "General", "ConfigAutoReloadEnabled", true },
                 new object[] { "General", "TimeoutProtectionSeconds", 9.25f }
             };
@@ -566,7 +619,7 @@ internal static class LogFilteringTests
                 Check(Convert.ToInt64(Value(Snapshot(config), "Revision")) == revision, "Reload duplicated a UI save revision.");
             }
             Check(ReferenceEquals(startup, Value(config, "StartupSettings")) && (bool)Value(startup, "ProfilingEnabled") &&
-                (bool)Value(startup, "LocalizationCacheEnabled") && (bool)Value(startup, "ConfigWriteCoalescingEnabled") &&
+                Equals(Value(startup, "ExperimentalOptimizations"), Optimizations(0)) &&
                 !(bool)Value(startup, "ConfigAutoReloadEnabled") &&
                 (float)Value(startup, "TimeoutProtectionSeconds") == 120f, "A UI save replaced or mutated captured startup settings.");
             Check(notices == changes.Length, "Startup UI edits and live logging edits produced incorrect restart notices.");
@@ -590,16 +643,16 @@ internal static class LogFilteringTests
         try
         {
             object startup = Value(config, "StartupSettings");
-            string external = original.Replace("ConfigWriteCoalescingEnabled = True", "ConfigWriteCoalescingEnabled = False") +
+            string external = original.Replace("ExperimentalOptimizations = None", "ExperimentalOptimizations = LocalSpawn") +
                 "# external comment\r\norg.external = Information\r\n";
             File.WriteAllBytes(path, new System.Text.UTF8Encoding(false, true).GetBytes(external));
             UiSet(config, "SetModLogGroups", "org.old", Groups(4));
             string expected = external.Replace("  org.old  = \tErrors, Warnings \t", "  org.old  = \tInformation \t");
             Check(File.ReadAllBytes(path).SequenceEqual(new System.Text.UTF8Encoding(false, true).GetBytes(expected)),
                 "UI save changed unrelated edits, comments, whitespace, BOM, or line endings.");
-            Check(!(bool)Value(Snapshot(config), "ConfigWriteCoalescingEnabled") &&
+            Check(Equals(Value(Snapshot(config), "ExperimentalOptimizations"), Optimizations(4)) &&
                 Equals(Invoke(config, "GetModLogGroups", "org.external"), Groups(4)), "UI save used stale settings instead of current disk contents.");
-            Check(ReferenceEquals(startup, Value(config, "StartupSettings")) && (bool)Value(startup, "ConfigWriteCoalescingEnabled"),
+            Check(ReferenceEquals(startup, Value(config, "StartupSettings")) && Equals(Value(startup, "ExperimentalOptimizations"), Optimizations(0)),
                 "External startup edits changed captured startup settings.");
         }
         finally { DisposeConfig(config); }
@@ -617,7 +670,7 @@ internal static class LogFilteringTests
         object config = NewConfig(path);
         try
         {
-            Check((bool)Value(Snapshot(config), "ProfilingEnabled") && (bool)Value(Snapshot(config), "LocalizationCacheEnabled") &&
+            Check(Equals(Value(Snapshot(config), "Profiling"), Mode("Standard")) &&
                 (float)Value(Snapshot(config), "TimeoutProtectionSeconds") == 120f,
                 "Old section names were migrated or applied as current settings.");
             UiSet(config, "SetModLogGroups", "org.target", Groups(4));
@@ -626,10 +679,10 @@ internal static class LogFilteringTests
                 Equals(Invoke(config, "GetModLogGroups", "org.target"), Groups(4)) &&
                 Equals(Invoke(config, "GetModLogGroups", "org.invalid"), Groups(3)),
                 "An invalid target value was not replaced in place or unrelated old/invalid rows changed.");
-            UiSet(config, "SetSettingValue", "General", "ProfilingEnabled", false);
+            UiSet(config, "SetSettingValue", "General", "Profiling", Mode("Off"));
             string withGeneral = File.ReadAllText(path);
             Check(File.ReadAllBytes(path).Take(encoding.GetByteCount(edited)).SequenceEqual(encoding.GetBytes(edited)) &&
-                withGeneral.Contains("[General]\r\nProfilingEnabled = false\r\n") &&
+                withGeneral.Contains("[General]\r\nProfiling = Off\r\n") &&
                 !(bool)Value(Snapshot(config), "ProfilingEnabled"),
                 "UI could not append a missing current General section while preserving the original bytes.");
             UiSet(config, "SetSettingValue", "General", "TimeoutProtectionSeconds", 45.5f);
@@ -653,7 +706,7 @@ internal static class LogFilteringTests
     private static void DuplicateEntries()
     {
         string path = PathFor("duplicates");
-        string original = "[General]\nProfilingEnabled = false\nProfilingEnabled = true\nProfilingEnabled = invalid\n" +
+        string original = "[General]\nProfiling = Off\nProfiling = Standard\nProfiling = invalid\n" +
             "TimeoutProtectionSeconds = 15\nTimeoutProtectionSeconds = NaN\n" +
             "[Logging.Mods]\norg.target = Errors\norg.target = Debug\n" +
             "[Logging.Mods]\norg.target = Bogus\norg.other = Information\n";
@@ -668,8 +721,8 @@ internal static class LogFilteringTests
             string edited = original.Replace("org.target = Bogus", "org.target = Warnings");
             Check(File.ReadAllText(path) == edited && Equals(Invoke(config, "GetModLogGroups", "org.target"), Groups(2)),
                 "UI edited an earlier duplicate or failed to make the requested mod value effective.");
-            UiSet(config, "SetSettingValue", "General", "ProfilingEnabled", false);
-            edited = edited.Replace("ProfilingEnabled = invalid", "ProfilingEnabled = false");
+            UiSet(config, "SetSettingValue", "General", "Profiling", Mode("Off"));
+            edited = edited.Replace("Profiling = invalid", "Profiling = Off");
             Check(File.ReadAllText(path) == edited && !(bool)Value(Snapshot(config), "ProfilingEnabled"),
                 "UI did not replace the final General occurrence while leaving earlier duplicates untouched.");
             Reload(config);
@@ -682,7 +735,7 @@ internal static class LogFilteringTests
     private static void MalformedSectionBoundaries()
     {
         string path = PathFor("malformed-section-boundaries");
-        string original = "[General]\nProfilingEnabled = false\n[broken\nProfilingEnabled = true\n" +
+        string original = "[General]\nProfiling = Off\n[broken\nProfiling = Standard\n" +
             "[Logging.Mods]\norg.target = Information\n[\norg.target = Debug\n";
         File.WriteAllText(path, original);
         object config = NewConfig(path);
@@ -692,11 +745,11 @@ internal static class LogFilteringTests
                 "A malformed header allowed following rows to inherit the preceding section.");
             UiSet(config, "SetModLogGroups", "org.target", Groups(2));
             string edited = original.Replace("org.target = Information", "org.target = Warnings");
-            UiSet(config, "SetSettingValue", "General", "ProfilingEnabled", true);
-            edited = edited.Replace("ProfilingEnabled = false", "ProfilingEnabled = true");
+            UiSet(config, "SetSettingValue", "General", "Profiling", Mode("Standard"));
+            edited = edited.Replace("Profiling = Off", "Profiling = Standard");
             Check(File.ReadAllText(path) == edited && Equals(Invoke(config, "GetModLogGroups", "org.target"), Groups(2)),
                 "UI altered matching key text beyond a malformed section boundary.");
-            string missingKey = "[General]\nProfilingEnabled = false\n[broken\nTimeoutProtectionSeconds = 900\n";
+            string missingKey = "[General]\nProfiling = Off\n[broken\nTimeoutProtectionSeconds = 900\n";
             File.WriteAllText(path, missingKey);
             UiSet(config, "SetSettingValue", "General", "TimeoutProtectionSeconds", 30f);
             Check(File.ReadAllText(path).Contains("[broken\nTimeoutProtectionSeconds = 900\n") &&
@@ -710,7 +763,7 @@ internal static class LogFilteringTests
     {
         string path = PathFor("diagnostic-deduplication");
         string original = Config("org.invalid = Bogus\norg.editable = Warnings\n")
-            .Replace("ProfilingEnabled = True", "ProfilingEnabled = maybe");
+            .Replace("Profiling = Standard", "Profiling = maybe");
         File.WriteAllText(path, original);
         int warnings = 0;
         object config = NewConfig(path, warning: _ => Interlocked.Increment(ref warnings));
@@ -769,7 +822,7 @@ internal static class LogFilteringTests
         {
             var mods = new Dictionary<string, string> {
                 { "org.alpha", "Shared" }, { "org.Zulu", "Shared" },
-                { "org.beta", "Name\r\n[General]\nProfilingEnabled = false" }
+                { "org.beta", "Name\r\n[General]\nProfiling = Off" }
             };
             UiSet(config, "EnsureModEntries", mods);
             string[] lines = File.ReadAllLines(path);
@@ -782,16 +835,16 @@ internal static class LogFilteringTests
                 "A display name injected extra configuration lines.");
 
             UiSet(config, "SetModLogGroups", "org.alpha", Groups(0));
+            string edited = File.ReadAllText(path);
             mods["org.alpha"] = "Renamed";
             mods.Remove("org.Zulu");
             mods.Add("org.A", "New");
             UiSet(config, "EnsureModEntries", mods);
-            lines = File.ReadAllLines(path);
-            int renamed = Array.IndexOf(lines, "org.alpha = None");
-            Check(renamed > 0 && lines[renamed - 1] == "# Mod: Renamed" &&
-                lines.Count(line => line == "# Mod: Shared") == 1 && lines.Contains("org.Zulu = Errors, Warnings") &&
-                lines.Contains("org.A = Errors, Warnings") && Equals(Invoke(config, "GetModLogGroups", "org.alpha"), Groups(0)),
-                "A changed plugin list lost a rule or UI override, or left a stale label.");
+            string updated = File.ReadAllText(path);
+            Check(updated.StartsWith(edited, StringComparison.Ordinal) &&
+                ContentLines(updated.Substring(edited.Length)).SequenceEqual(new[] { "# Mod: New", "org.A = Errors, Warnings" }) &&
+                Equals(Invoke(config, "GetModLogGroups", "org.alpha"), Groups(0)),
+                "A changed plugin list replaced an existing label, unloaded rule or UI override.");
         }
         finally { DisposeConfig(config); }
     }
@@ -799,12 +852,13 @@ internal static class LogFilteringTests
     private static void ExistingModEntries()
     {
         string path = PathFor("existing-mods");
-        string original = "[Logging.Mods]\r\n# user's comment\r\norg.z = None\r\norg.x = Errors\r\n" +
+        const string original = "[Logging.Mods]\r\n# user's comment\r\norg.z = None\r\norg.x = Errors\r\n" +
             "org.x = Debug\r\n; keep unloaded\r\norg.offline = Information\r\n" +
-            "[Other]\r\norg.z = preserved\r\n[Logging.Mods]\r\norg.x = BadValue\r\norg.a = Warnings";
-        File.WriteAllText(path, original, new System.Text.UTF8Encoding(true));
+            "[Other]\r\norg.z = preserved\r\n[Logging.Mods]\r\norg.x = BadValue\r\norg.a = Warnings\r\n";
+        const string tail = "[Tail]\r\norg.b = unrelated";
+        File.WriteAllText(path, original + tail, new System.Text.UTF8Encoding(true));
         var mods = new Dictionary<string, string> {
-            { "org.x", "Example" }, { "org.z", "Zulu" }, { "org.b", "New" }
+            { "org.x", "Example" }, { "org.z", "Zulu" }, { "org.b", "Second" }, { "org.A", "First" }
         };
         object config = NewConfig(path);
         try
@@ -814,17 +868,14 @@ internal static class LogFilteringTests
             string text = File.ReadAllText(path);
             Check(bytes.Take(3).SequenceEqual(new byte[] { 239, 187, 191 }) && !text.Replace("\r\n", "").Contains("\n"),
                 "Automatic registration changed the BOM or line endings.");
-            Check(text.Contains("# user's comment") && text.Contains("; keep unloaded") &&
-                text.Contains("org.offline = Information") && text.Contains("[Other]\r\norg.z = preserved\r\n"),
-                "A user comment, offline rule or unrelated section was lost.");
-            string[] sections = text.Split(new[] { "[Logging.Mods]\r\n" }, StringSplitOptions.None);
-            Check(sections.Length == 3 && sections[1].Contains("org.x = Debug") && sections[2].Contains("org.a = Warnings") &&
-                sections[1].IndexOf("org.x = Debug", StringComparison.Ordinal) < sections[1].IndexOf("org.z = None", StringComparison.Ordinal) &&
-                sections[2].IndexOf("org.a = Warnings", StringComparison.Ordinal) < sections[2].IndexOf("org.x = BadValue", StringComparison.Ordinal) &&
-                File.ReadAllLines(path).Where(line => line.StartsWith("org.x =", StringComparison.Ordinal))
-                    .SequenceEqual(new[] { "org.x = Errors", "org.x = Debug", "org.x = BadValue" }) &&
+            int tailStart = text.IndexOf(tail, StringComparison.Ordinal);
+            Check(text.StartsWith(original, StringComparison.Ordinal) && tailStart > original.Length &&
+                ContentLines(text.Substring(original.Length, tailStart - original.Length)).SequenceEqual(new[] {
+                    "# Mod: First", "org.A = Errors, Warnings", "# Mod: Second", "org.b = Errors, Warnings" }) &&
                 Equals(Invoke(config, "GetModLogGroups", "org.x"), Groups(8)),
-                "Registration changed duplicate precedence, dropped invalid rows or failed to sort repeated sections.");
+                "Only new GUIDs should be sorted at the end of the last mod section without changing duplicate precedence.");
+            Check(text.IndexOf("[General]", StringComparison.Ordinal) > tailStart && !text.Contains("# Available log groups"),
+                "A missing General section was misplaced or a legend was added to an existing file.");
             File.SetLastWriteTimeUtc(path, DateTime.UtcNow.Date.AddDays(-1));
             DateTime stamp = File.GetLastWriteTimeUtc(path);
             UiSet(config, "EnsureModEntries", mods);
@@ -840,16 +891,21 @@ internal static class LogFilteringTests
         object config = NewConfig(path);
         try
         {
-            string external = "[General]\nProfilingEnabled = false\n[broken\norg.same = None";
+            const string external = "[General]\nProfiling = Off\n[broken\norg.same = None";
             File.WriteAllText(path, external);
+            UiSet(config, "EnsureModEntries", (object)null);
+            string settings = File.ReadAllText(path);
+            Check(settings.StartsWith("[General]\nProfiling = Off\n", StringComparison.Ordinal) &&
+                settings.EndsWith("[broken\norg.same = None", StringComparison.Ordinal) &&
+                settings.Contains("LogFilteringEnabled = true\n") && settings.Contains("LogOutputBackupEnabled = true\n") &&
+                !ContentLines(settings).Contains("[Logging.Mods]") && !(bool)Value(Snapshot(config), "ProfilingEnabled"),
+                "A pending external edit was lost or startup created a mod section without new rules.");
             UiSet(config, "EnsureModEntries", new Dictionary<string, string> { { "org.same", "Same" } });
             string text = File.ReadAllText(path);
-            Check(text.Contains("ProfilingEnabled = false\n[broken\norg.same = None\n[Logging.Mods]\n# Available log groups\n") &&
-                text.Contains("LogFilteringEnabled = true\n") && text.Contains("LogOutputBackupEnabled = true\n") &&
-                text.Contains("# Mod: Same\norg.same = Errors, Warnings") &&
-                !(bool)Value(Snapshot(config), "ProfilingEnabled") &&
+            Check(text.StartsWith(settings, StringComparison.Ordinal) && ContentLines(text.Substring(settings.Length)).SequenceEqual(
+                new[] { "[Logging.Mods]", "# Mod: Same", "org.same = Errors, Warnings" }) &&
                 Equals(Invoke(config, "GetModLogGroups", "org.same"), Groups(3)),
-                "Registration ignored a concurrent disk edit or treated an unrelated key as a log rule.");
+                "Registration added a legend to an existing file or treated an unrelated key as a log rule.");
         }
         finally { DisposeConfig(config); }
     }
@@ -864,7 +920,11 @@ internal static class LogFilteringTests
             byte[] original = File.ReadAllBytes(path);
             object previous = Snapshot(config);
             Action[] invalid = {
-                () => Invoke(config, "SetSettingValue", "General", "ProfilingEnabled", "true"),
+                () => Invoke(config, "SetSettingValue", "General", "Profiling", "Basic"),
+                () => Invoke(config, "SetSettingValue", "General", "Profiling", Enum.ToObject(T("ProfilingMode"), 100)),
+                () => Invoke(config, "SetSettingValue", "General", "ExperimentalOptimizations", 3),
+                () => Invoke(config, "SetSettingValue", "General", "ExperimentalOptimizations", Optimizations(16)),
+                () => Invoke(config, "SetSettingValue", "General", "ProfilingEnabled", true),
                 () => Invoke(config, "SetSettingValue", "General", "DetailedProfilingEnabled", "true"),
                 () => Invoke(config, "SetSettingValue", "General", "ProfilingMode", "Basic"),
                 () => Invoke(config, "SetSettingValue", "General", "JsonReportEnabled", false),
@@ -872,7 +932,7 @@ internal static class LogFilteringTests
                 () => Invoke(config, "SetSettingValue", "General", "ConfigAutoReloadEnabled", "true"),
                 () => Invoke(config, "SetSettingValue", "General", "ConfigAutoReloadEnabled", 1),
                 () => Invoke(config, "SetSettingValue", "General", "UnknownSetting", true),
-                () => Invoke(config, "SetSettingValue", "Unexpected.Section", "ProfilingEnabled", true),
+                () => Invoke(config, "SetSettingValue", "Unexpected.Section", "Profiling", Mode("Basic")),
                 () => Invoke(config, "SetModLogGroups", "valid.guid", Groups(16)),
                 () => Invoke(config, "SetModLogGroups", "valid.guid", Groups(-1)),
                 () => Invoke(config, "SetSettingValue", "General", "TimeoutProtectionSeconds", float.NaN),
@@ -922,6 +982,11 @@ internal static class LogFilteringTests
                 Throws<IOException>(save);
             Check(File.ReadAllText(path) == original && ReferenceEquals(previous, Snapshot(config)), "A failed read or atomic replacement changed the file or snapshot.");
             Check(Directory.GetFiles(scratch, Path.GetFileName(path) + ".*.tmp").Length == 0, "A failed atomic replacement leaked its temporary file.");
+            string staged = PathFor("staged-ui-edit");
+            File.WriteAllText(staged, "pending");
+            Throws<IOException>(() => Invoke(config, "ReplaceIfUnchanged", staged, "outdated contents"));
+            Check(File.ReadAllText(path) == original && File.ReadAllText(staged) == "pending",
+                "A replacement attempt ignored a newer external config edit.");
             save();
             Check(Equals(Invoke(config, "GetModLogGroups", "mod.fixture"), Groups(4)), "Failed saves left subsequent UI saves blocked.");
             previous = Snapshot(config);
@@ -962,8 +1027,8 @@ internal static class LogFilteringTests
     private static void MalformedStartup()
     {
         string path = PathFor("malformed-initial");
-        string original = Config("mod.valid = Information\nmod.invalid = Bogus\n", localization: false)
-            .Replace("ProfilingEnabled = True", "ProfilingEnabled = maybe")
+        string original = Config("mod.valid = Information\nmod.invalid = Bogus\n", experiments: "LocalTerrain")
+            .Replace("Profiling = Standard", "Profiling = maybe")
             .Replace("TimeoutProtectionSeconds = 120", "TimeoutProtectionSeconds = NaN")
             .Replace("ConfigAutoReloadEnabled = False", "ConfigAutoReloadEnabled = sometimes");
         File.WriteAllText(path, original);
@@ -971,7 +1036,7 @@ internal static class LogFilteringTests
         try
         {
             object snapshot = Snapshot(config);
-            Check((bool)Value(snapshot, "ProfilingEnabled") && !(bool)Value(snapshot, "LocalizationCacheEnabled") &&
+            Check(Equals(Value(snapshot, "Profiling"), Mode("Standard")) && Equals(Value(snapshot, "ExperimentalOptimizations"), Optimizations(8)) &&
                 !(bool)Value(snapshot, "ConfigAutoReloadEnabled") && (float)Value(snapshot, "TimeoutProtectionSeconds") == 120f,
                 "Invalid initial General values did not use individual defaults while applying a valid sibling.");
             Check(Equals(Invoke(config, "GetModLogGroups", "mod.valid"), Groups(4)) &&
@@ -1073,19 +1138,19 @@ internal static class LogFilteringTests
     private static void InvalidReload()
     {
         string path = PathFor("invalid-reload");
-        File.WriteAllText(path, Config("mod.invalid = Debug\nmod.removed = Information\n", profiling: false, timeout: 30, autoReload: true));
+        File.WriteAllText(path, Config("mod.invalid = Debug\nmod.removed = Information\n", profiling: "Off", timeout: 30, autoReload: true));
         object config = NewConfig(path);
         try
         {
             foreach (string invalidTimeout in new[] { "-1", "NaN", "Infinity", "not-a-number" })
             {
-                string mixed = "[General]\nProfilingEnabled = invalid\nTimeoutProtectionSeconds = " + invalidTimeout +
-                    "\nConfigAutoReloadEnabled = maybe\nLocalizationCacheEnabled = false\n" +
+                string mixed = "[General]\nProfiling = invalid\nTimeoutProtectionSeconds = " + invalidTimeout +
+                    "\nConfigAutoReloadEnabled = maybe\nExperimentalOptimizations = HarmonyBatching\n" +
                     "[Logging.Mods]\nmod.invalid = Bogus\nmod.new.invalid = 64\nmod.valid = Information\n";
                 File.WriteAllText(path, mixed);
                 Reload(config);
                 object latest = Snapshot(config);
-                Check(!(bool)Value(latest, "ProfilingEnabled") && !(bool)Value(latest, "LocalizationCacheEnabled") &&
+                Check(!(bool)Value(latest, "ProfilingEnabled") && Equals(Value(latest, "ExperimentalOptimizations"), Optimizations(1)) &&
                     (bool)Value(latest, "ConfigAutoReloadEnabled") && (float)Value(latest, "TimeoutProtectionSeconds") == 30f,
                     "An invalid General value replaced a prior value or blocked its valid sibling.");
                 Check(Equals(Invoke(config, "GetModLogGroups", "mod.invalid"), Groups(8)) &&
@@ -1102,7 +1167,7 @@ internal static class LogFilteringTests
     {
         string path = PathFor("unknown-section");
         string unknown = Config("mod.fixture = Information\n", autoReload: true).Replace("[General]\n", "[General]\nUnknownSetting = false\n") +
-            "\n[Unexpected.Section]\nProfilingEnabled = false\n[general]\nConfigAutoReloadEnabled = false\n";
+            "\n[Unexpected.Section]\nProfiling = Off\n[general]\nConfigAutoReloadEnabled = false\n";
         File.WriteAllText(path, unknown);
         object config = NewConfig(path);
         try
@@ -1131,16 +1196,16 @@ internal static class LogFilteringTests
         try
         {
             object startup = Value(config, "StartupSettings");
-            File.WriteAllText(path, Config("mod.fixture = Information\n", profiling: false, localization: false, coalescing: false, timeout: 45, autoReload: true));
+            File.WriteAllText(path, Config("mod.fixture = Information\n", profiling: "Off", experiments: "HarmonyBatching, ObjectNames", timeout: 45, autoReload: true));
             Reload(config);
             object latest = Snapshot(config);
             Check(ReferenceEquals(startup, Value(config, "StartupSettings")), "Reload replaced the startup snapshot.");
-            Check((bool)Value(startup, "ProfilingEnabled") && (bool)Value(startup, "LocalizationCacheEnabled") &&
-                  (bool)Value(startup, "ConfigWriteCoalescingEnabled") && !(bool)Value(startup, "ConfigAutoReloadEnabled") &&
+            Check(Equals(Value(startup, "Profiling"), Mode("Standard")) &&
+                  Equals(Value(startup, "ExperimentalOptimizations"), Optimizations(0)) && !(bool)Value(startup, "ConfigAutoReloadEnabled") &&
                   Convert.ToDouble(Value(startup, "TimeoutProtectionSeconds")) == 120,
                 "Reload changed startup-owned feature settings.");
-            Check(!(bool)Value(latest, "ProfilingEnabled") && !(bool)Value(latest, "LocalizationCacheEnabled") &&
-                  !(bool)Value(latest, "ConfigWriteCoalescingEnabled") && (bool)Value(latest, "ConfigAutoReloadEnabled") &&
+            Check(!(bool)Value(latest, "ProfilingEnabled") &&
+                  Equals(Value(latest, "ExperimentalOptimizations"), Optimizations(3)) && (bool)Value(latest, "ConfigAutoReloadEnabled") &&
                   Convert.ToDouble(Value(latest, "TimeoutProtectionSeconds")) == 45,
                 "The latest parsed settings were not published.");
             Check(Allows(latest, "mod.fixture", LogLevel.Info) && !Allows(latest, "mod.fixture", LogLevel.Debug), "Logging did not update independently of fixed startup features.");
@@ -1276,10 +1341,14 @@ internal static class LogFilteringTests
                 "An unreadable initial document no longer preserves logging through fail-open behavior.");
             Check(!(bool)Value(Value(initiallyUnreadable, "StartupSettings"), "LogOutputBackupEnabled"),
                 "An unreadable startup config may contain an opt-out from backup.");
-            File.WriteAllText(initialPath, "[General]\nProfilingEnabled = invalid\n[Logging.Mods]\nmod.invalid = Bogus\nmod.valid = Information\n");
+            Check(Equals(Value(Value(initiallyUnreadable, "StartupSettings"), "ExperimentalOptimizations"), Optimizations(0)),
+                "An unreadable startup file should keep all optimizations off.");
+            File.WriteAllText(initialPath, "[General]\nProfiling = invalid\n[Logging.Mods]\nmod.invalid = Bogus\nmod.valid = Information\n");
             Reload(initiallyUnreadable);
             Check((bool)Value(Snapshot(initiallyUnreadable), "ProfilingEnabled") &&
                 (bool)Value(Snapshot(initiallyUnreadable), "LogOutputBackupEnabled") &&
+                Equals(Value(Snapshot(initiallyUnreadable), "ExperimentalOptimizations"), Optimizations(15)) &&
+                Equals(Value(Value(initiallyUnreadable, "StartupSettings"), "ExperimentalOptimizations"), Optimizations(0)) &&
                 Equals(Invoke(initiallyUnreadable, "GetModLogGroups", "mod.invalid"), Groups(3)) &&
                 Equals(Invoke(initiallyUnreadable, "GetModLogGroups", "mod.valid"), Groups(4)),
                 "A readable document inherited synthetic fail-open groups instead of per-entry defaults after initial read failure.");

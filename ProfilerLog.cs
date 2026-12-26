@@ -22,6 +22,7 @@ internal static class ProfilerLog
     private const int SlotWidth = 48;
     private static long _startupSlot, _connectionSlot;
     private static int _latestConnection;
+    internal static bool VtmCompleted { get; private set; }
 
     internal static string FilePath { get; private set; } = Path.Combine(Paths.ConfigPath, "LoadTimeProfiler", "pending.log");
 
@@ -79,7 +80,9 @@ internal static class ProfilerLog
             try
             {
                 Directory.CreateDirectory(logDirectory);
-                RetainNewestLogs(new DirectoryInfo(logDirectory).GetFiles("*.log"), MaximumRetainedLogs - 1);
+                VtmCompleted = false;
+                if (!LoadTimeProfilerPatcher.VtmProfile)
+                    RetainNewestLogs(new DirectoryInfo(logDirectory).GetFiles("*.log"), MaximumRetainedLogs - 1);
                 FilePath = CreateUniqueLogPath(logDirectory, sessionStarted);
                 FileStream stream = new(FilePath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
                 _writer = new StreamWriter(stream, new UTF8Encoding(false))
@@ -122,7 +125,7 @@ internal static class ProfilerLog
         return offset;
     }
 
-    internal static void UpdateTotal(ProfileSession session, int generation, string value)
+    internal static void UpdateTotal(ProfileSession session, int generation, string value, bool completed)
     {
         lock (Lock)
         {
@@ -138,6 +141,8 @@ internal static class ProfilerLog
                 _writer.BaseStream.Write(field, 0, SlotWidth);
                 _writer.BaseStream.Seek(0, SeekOrigin.End);
                 _writer.Flush();
+                if (completed && LoadTimeProfilerPatcher.VtmProfile && connection != LoadTimeProfilerPatcher.IsDedicatedServer)
+                    VtmCompleted = true;
             }
             catch (Exception ex)
             {

@@ -8,8 +8,9 @@ the VTM offline adapter. The original loader is restored after the process exits
 Examples:
   ./tests/RunUnitySmoke.ps1 -PrepareOnly
   ./tests/RunUnitySmoke.ps1 -AssemblyPath C:/path/to/LoadTimeProfiler.dll
+  ./tests/RunUnitySmoke.ps1 -BasicProfiling
   ./tests/RunUnitySmoke.ps1 -DetailedProfiling
-  ./tests/RunUnitySmoke.ps1 -DisableProfiling -DetailedProfiling
+  ./tests/RunUnitySmoke.ps1 -DisableProfiling
   ./tests/RunUnitySmoke.ps1 -DisableStartupFeatures
   ./tests/RunUnitySmoke.ps1 -DisableLogFiltering -ConfigManagerAssemblyPath C:/path/to/ConfigManager.dll
   ./tests/RunUnitySmoke.ps1 -ConfigManagerAssemblyPath C:/path/to/ConfigManager.dll
@@ -18,11 +19,13 @@ Examples:
   ./tests/RunUnitySmoke.ps1 -DedicatedRuntime -GameExecutable D:/path/to/valheim_server.exe -LoaderDirectory C:/path/to/Valheim -EnableConfigAutoReload
 
 Uses the existing Debug DLL by default and only compiles the probe. The
-default mode uses standard reports, startup acceleration and timeout protection.
-DetailedProfiling requests extra timings. DisableProfiling takes precedence and
-leaves acceleration and timeout protection enabled. DisableStartupFeatures
-turns off all three features while keeping independent log policies.
-All modes use two same-name plugin fixtures with different GUIDs. Initial
+default run checks Standard reports, all four experimental defaults and timeout protection.
+BasicProfiling omits mod callback attribution. DetailedProfiling requests
+extra timings. DisableProfiling leaves experiments and timeout protection on.
+DisableStartupFeatures sets experiments explicitly to None and disables profiling and timeout protection.
+Automatic caches and log policies remain independent in all four modes.
+All modes start with a partial cfg containing a custom label, an unlabeled
+row and two same-name plugin fixtures with different GUIDs. Initial
 fixture A groups are Errors, Warnings and fixture B has all four groups.
 Unconfigured plugin GUIDs default to Errors, Warnings. Unowned loggers and
 Unity output always pass. Enabled filtering exercises all 16 group combinations with the reload timer.
@@ -37,7 +40,8 @@ the original ShutUp mod or validate that mod's filtering behavior.
 DedicatedRuntime requires the actual server executable and uses probe-only
 Harmony guards to stop FejdStartup/ZNet Awake before platform login or world
 startup. It validates server Mono/Unity/BepInEx execution, not a listening
-server, multiplayer synchronization or world gameplay. Startup features stay off.
+server, multiplayer synchronization or world gameplay. It disables timing and
+timeouts, but checks the default optimization flags unless DisableStartupFeatures is set.
 #>
 param(
     [string]$AssemblyPath,
@@ -48,6 +52,7 @@ param(
     [ValidateRange(10, 180)]
     [int]$TimeoutSeconds = 120,
     [switch]$PrepareOnly,
+    [switch]$BasicProfiling,
     [switch]$DetailedProfiling,
     [switch]$DisableProfiling,
     [switch]$DisableStartupFeatures,
@@ -59,6 +64,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($BasicProfiling -and $DetailedProfiling) { throw 'Choose one profiling mode.' }
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'The native smoke runner requires Windows.'
 }
@@ -75,7 +81,7 @@ $gameName = [IO.Path]::GetFileNameWithoutExtension($GameExecutable)
 if ($DedicatedRuntime) {
     if ($gameName -ne 'valheim_server') { throw 'DedicatedRuntime requires valheim_server.exe.' }
     if ($ConfigManagerAssemblyPath) { throw 'DedicatedRuntime intentionally excludes the client ConfigManager UI.' }
-    $DisableStartupFeatures = $true
+    $DisableProfiling = $true
 } elseif ($gameName -eq 'valheim_server') {
     throw 'Use -DedicatedRuntime for the server executable so isolation guards are installed.'
 }
@@ -224,34 +230,35 @@ try {
     $marker = $utf8.GetBytes('previous smoke session')
     $previousLog.Write($marker, 0, $marker.Length)
 } finally { $previousLog.Dispose() }
-$startupEnabled = if ($DisableStartupFeatures) { 'false' } else { 'true' }
-$profilingEnabled = !$DisableStartupFeatures -and !$DisableProfiling
-# Omit the new key in standard mode to exercise the default for existing cfg files.
-$detailLine = if ($DetailedProfiling) { 'DetailedProfilingEnabled = true' } else { '' }
-$connectionTimeout = if ($DisableStartupFeatures) { '0' } else { '120' }
+$profiling = if ($DisableStartupFeatures -or $DisableProfiling) { 'Off' }
+    elseif ($BasicProfiling) { 'Basic' }
+    elseif ($DetailedProfiling) { 'Detailed' }
+    else { 'Standard' }
+$experiments = if ($DisableStartupFeatures) { 'None' } else { 'HarmonyBatching, ObjectNames, LocalSpawn, LocalTerrain' }
+# Omit default-valued keys to check how the patcher fills a partial cfg.
+$profilingLine = if ($profiling -eq 'Standard') { '' } else { "Profiling = $profiling" }
+$experimentsLine = if ($DisableStartupFeatures) { 'ExperimentalOptimizations = None' } else { '' }
+$connectionTimeout = if ($DisableStartupFeatures -or $DedicatedRuntime) { '0' } else { '120' }
 $autoReloadEnabled = if ($EnableConfigAutoReload) { 'true' } else { 'false' }
-# Exercise migration of existing files missing the switch on all enabled runs.
 $filterLine = if ($DisableLogFiltering) { 'LogFilteringEnabled = false' } else { '' }
 $backupLine = if ($DisableLogOutputBackup) { 'LogOutputBackupEnabled = false' } else { '' }
+# Keep Logging.Mods first so misplaced appends at EOF cannot pass the check.
 $productConfig = @"
+[Logging.Mods]
+# Mod: User label for B
+sighsorry.LoadTimeProfiler.SmokeB = Errors, Warnings, Information, Debug
+sighsorry.LoadTimeProfiler.SavedUnloaded = None
+sighsorry.LoadTimeProfiler.SmokeA = Errors, Warnings
+# End of saved overrides
+
 [General]
 $filterLine
 $backupLine
-ProfilingEnabled = $($profilingEnabled.ToString().ToLowerInvariant())
-$detailLine
-TypeLookupCacheEnabled = $startupEnabled
-HarmonyBatchingEnabled = false
-ObjectNameCacheEnabled = $startupEnabled
-LocalSpawnAccelerationEnabled = false
-LocalizationCacheEnabled = $startupEnabled
-ConfigWriteCoalescingEnabled = $startupEnabled
+$profilingLine
+$experimentsLine
 ConfigAutoReloadEnabled = $autoReloadEnabled
+# Keep my timeout note
 TimeoutProtectionSeconds = $connectionTimeout
-
-[Logging.Mods]
-sighsorry.LoadTimeProfiler.SmokeA = Errors, Warnings
-sighsorry.LoadTimeProfiler.SmokeB = Errors, Warnings, Information, Debug
-sighsorry.LoadTimeProfiler.SavedUnloaded = None
 "@
 [IO.File]::WriteAllText((Join-Path $config 'sighsorry.LoadTimeProfiler.cfg'), $productConfig, $utf8)
 $doorstopConfigPath = Join-Path $game 'doorstop_config.ini'
@@ -270,9 +277,9 @@ $plan = [ordered]@{
     ProductConfig = Join-Path $config 'sighsorry.LoadTimeProfiler.cfg'
     ConfigManagerAssembly = $ConfigManagerAssemblyPath
     ConfigManagerSha256 = $(if ($managerCopyPath) { (Get-FileHash -LiteralPath $managerCopyPath -Algorithm SHA256).Hash } else { $null })
-    StartupFeaturesEnabled = !$DisableStartupFeatures
-    ProfilingEnabled = $profilingEnabled
-    DetailedProfilingRequested = [bool]$DetailedProfiling
+    Profiling = $profiling
+    ExperimentalOptimizations = $experiments
+    TimeoutProtectionSeconds = [int]$connectionTimeout
     ConfigAutoReloadEnabled = [bool]$EnableConfigAutoReload
     LogFilteringEnabled = !$DisableLogFiltering
     LogOutputBackupEnabled = !$DisableLogOutputBackup
@@ -301,9 +308,9 @@ foreach ($key in @($start.EnvironmentVariables.Keys)) {
     }
 }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_ROOT'] = $bepRoot
-$start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_STARTUP'] = if ($DisableStartupFeatures) { 'disabled' } else { 'enabled' }
-$start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_PROFILING'] = if ($profilingEnabled) { 'enabled' } else { 'disabled' }
-$start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_DETAIL'] = if ($DetailedProfiling) { 'enabled' } else { 'disabled' }
+$start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_PROFILING'] = $profiling
+$start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_EXPERIMENTS'] = $experiments
+$start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_TIMEOUT'] = $connectionTimeout
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_LOG_FILTER'] = if ($DisableLogFiltering) { 'disabled' } else { 'enabled' }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_BACKUP'] = if ($DisableLogOutputBackup) { 'disabled' } else { 'enabled' }
 $start.EnvironmentVariables['LOADTIMEPROFILER_SMOKE_AUTO_RELOAD'] = if ($EnableConfigAutoReload) { 'enabled' } else { 'disabled' }
