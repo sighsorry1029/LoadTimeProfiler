@@ -93,7 +93,7 @@ internal static class LifecyclePatches
         {
             // Preserve the failure-decision timeline, but stop profiling game work on logout.
             LoadingWorkProfiler.For(ProfileSession.Connection)?.Detach();
-            Observation.CancelConnection("logout");
+            if (LoadTimeProfilerPatcher.DetailedProfilingEnabled) Observation.CancelConnection("logout");
             ObserveConnectionLogout();
         }
         if (!dedicatedServer && target.Label == "FejdStartup.Awake")
@@ -115,9 +115,12 @@ internal static class LifecyclePatches
             TimelineProfiler.MarkConnection(target.Label);
         }
 
-        if (target.Label == "ZNet.ClientConnect")
-            LoadingWorkProfiler.For(ProfileSession.Connection)?.BeginClientSync();
-        LoadingWorkProfiler.ActiveConnection?.Mark(target.Label);
+        if (LoadTimeProfilerPatcher.DetailedProfilingEnabled)
+        {
+            if (target.Label == "ZNet.ClientConnect")
+                LoadingWorkProfiler.For(ProfileSession.Connection)?.BeginClientSync();
+            LoadingWorkProfiler.ActiveConnection?.Mark(target.Label);
+        }
 
         if (started)
         {
@@ -126,7 +129,8 @@ internal static class LifecyclePatches
 
         if (target.Label == "ZoneSystem.Start")
             LoadingWorkProfiler.BeginUpdates();
-        LifecyclePhaseProfiler.BeginTarget(method, target.Label);
+        if (LoadTimeProfilerPatcher.DetailedProfilingEnabled)
+            LifecyclePhaseProfiler.BeginTarget(method, target.Label);
         DeepLobbyAttributionProfiler.BeginTarget(method);
     }
 
@@ -161,9 +165,12 @@ internal static class LifecyclePatches
         }
 
         DeepLobbyAttributionProfiler.EndTarget(method);
-        LifecyclePhaseProfiler.EndTarget(method);
-        if (target.Label == "ZNet.RPC_PeerInfo")
-            LoadingWorkProfiler.ActiveConnection?.Mark("ZNet.RPC_PeerInfo returned");
+        if (LoadTimeProfilerPatcher.DetailedProfilingEnabled)
+        {
+            LifecyclePhaseProfiler.EndTarget(method);
+            if (target.Label == "ZNet.RPC_PeerInfo")
+                LoadingWorkProfiler.ActiveConnection?.Mark("ZNet.RPC_PeerInfo returned");
+        }
 
         if (completesStartup)
         {
@@ -243,8 +250,10 @@ internal static class LifecyclePatches
         Add(targets, typeof(ZNet), "Awake", "ZNet.Awake", connection: true);
         Add(targets, typeof(ZNetScene), "Awake", "ZNetScene.Awake", connection: true);
         Add(targets, typeof(ObjectDB), "Awake", "ObjectDB.Awake", connection: true);
-        // Repeated work inside other milestones. Do not split the timeline on each call.
-        Add(targets, typeof(ObjectDB), "UpdateRegisters", "ObjectDB.UpdateRegisters", signature: Type.EmptyTypes);
+        // These two boundaries are also used by accelerators when profiling is off.
+        bool detailed = LoadTimeProfilerPatcher.DetailedProfilingEnabled;
+        if (detailed || LoadTimeProfilerPatcher.ObjectNameCacheEnabled)
+            Add(targets, typeof(ObjectDB), "UpdateRegisters", "ObjectDB.UpdateRegisters", signature: Type.EmptyTypes);
         Add(targets, typeof(Game), "Start", "Game.Start", connection: true);
         Add(targets, typeof(ZoneSystem), "Start", "ZoneSystem.Start", connection: true);
         Add(targets, typeof(DungeonDB), "Start", "DungeonDB.Start", connection: true);
@@ -269,15 +278,22 @@ internal static class LifecyclePatches
         Add(targets, typeof(Game), "SpawnPlayer", "Game.SpawnPlayer", connection: true, completesConnection: true);
 
         // Include these in lifecycle timing without subdividing the existing Stages.
-        Add(targets, typeof(ZNet), "RPC_ClientHandshake", "ZNet.RPC_ClientHandshake",
-            signature: new[] { typeof(ZRpc), typeof(bool), typeof(string) });
-        Add(targets, typeof(ZNet), "SendPeerInfo", "ZNet.SendPeerInfo",
-            signature: new[] { typeof(ZRpc), typeof(string) });
-        Add(targets, typeof(WorldGenerator), "Initialize", "WorldGenerator.Initialize", signature: new[] { typeof(World) });
-        Add(targets, typeof(Minimap), "GenerateWorldMap", "Minimap.GenerateWorldMap", signature: Type.EmptyTypes);
-        Add(targets, typeof(Minimap), "LoadMapData", "Minimap.LoadMapData", signature: Type.EmptyTypes);
-        Add(targets, typeof(Minimap), "TryLoadMinimapTextureData", "Minimap.TryLoadMinimapTextureData",
-            signature: new[] { typeof(int) });
+        if (detailed)
+        {
+            Add(targets, typeof(ZNet), "RPC_ClientHandshake", "ZNet.RPC_ClientHandshake",
+                signature: new[] { typeof(ZRpc), typeof(bool), typeof(string) });
+            Add(targets, typeof(ZNet), "SendPeerInfo", "ZNet.SendPeerInfo",
+                signature: new[] { typeof(ZRpc), typeof(string) });
+        }
+        if (detailed || LoadTimeProfilerPatcher.LocalTerrainAccelerationEnabled)
+            Add(targets, typeof(WorldGenerator), "Initialize", "WorldGenerator.Initialize", signature: new[] { typeof(World) });
+        if (detailed)
+        {
+            Add(targets, typeof(Minimap), "GenerateWorldMap", "Minimap.GenerateWorldMap", signature: Type.EmptyTypes);
+            Add(targets, typeof(Minimap), "LoadMapData", "Minimap.LoadMapData", signature: Type.EmptyTypes);
+            Add(targets, typeof(Minimap), "TryLoadMinimapTextureData", "Minimap.TryLoadMinimapTextureData",
+                signature: new[] { typeof(int) });
+        }
 
         return targets;
     }

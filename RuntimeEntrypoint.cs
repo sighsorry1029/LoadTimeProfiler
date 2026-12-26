@@ -23,10 +23,10 @@ public static class RuntimeEntrypoint
             LoadTimeProfilerPatcher.AttachBepInExLogger();
             if (LoadTimeProfilerPatcher.RuntimeInstrumentationNeeded)
             {
-                bool profile = LoadTimeProfilerPatcher.ProfilingEnabled;
-                long started = profile ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                bool detailed = LoadTimeProfilerPatcher.DetailedProfilingEnabled;
+                long started = detailed ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 RuntimeHookInstaller.Install();
-                if (profile)
+                if (detailed)
                 {
                     ReferenceProbes.BeginStartup();
                     WorkTiming.Record(WorkTiming.CurrentSession, LoadTimeProfilerPatcher.ModGUID, "runtime hook setup",
@@ -141,7 +141,7 @@ public static class RuntimeEntrypoint
         }
 
         ChainloaderCompleted = true;
-        if (LoadTimeProfilerPatcher.ProfilingEnabled)
+        if (LoadTimeProfilerPatcher.DetailedProfilingEnabled)
         {
             try { ReferenceProbes.Install(); }
             catch (Exception ex) { ProfilerLog.WriteWarning("Reference timing unavailable: " + ex.Message); }

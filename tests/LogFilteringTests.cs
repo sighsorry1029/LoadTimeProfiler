@@ -52,6 +52,7 @@ internal static class LogFilteringTests
         Run("log filtering is startup-only and preserves saved rules across restarts", LogFilteringToggle);
         Run("LogOutput backups work independently of profiling and filtering and apply on restart", LogOutputBackupToggle);
         Run("profiling switch and old mode fallback", ProfilingSwitch);
+        Run("detailed profiling is opt-in, independent and applied on restart", DetailedProfilingSwitch);
         Run("partial General settings use initial defaults and retain current values", GeneralSchema);
         Run("the DLL exposes one BepInEx patcher contract", SinglePatcherContract);
         Run("invalid initial entries use defaults while valid siblings apply", MalformedStartup);
@@ -252,6 +253,7 @@ internal static class LogFilteringTests
             Check(File.Exists(path), "The initial default file was not created.");
             string generated = File.ReadAllText(path);
             Check(generated.Contains("[General]") && generated.Contains("ProfilingEnabled = true") &&
+                generated.Contains("DetailedProfilingEnabled = false") &&
                 generated.Contains("ModCallbackProfilingEnabled = true") &&
                 generated.Contains("TypeLookupCacheEnabled = true") && generated.Contains("HarmonyBatchingEnabled = false") &&
                 generated.Contains("ObjectNameCacheEnabled = false") && generated.Contains("LocalSpawnAccelerationEnabled = false") &&
@@ -424,6 +426,42 @@ internal static class LogFilteringTests
             Verify("ProfilingMode = detailed\nProfilingEnabled = invalid", true);
             Verify("ProfilingMode = Off", false);
             Verify("ProfilingMode = 0\nJsonReportEnabled = true\nObservationSeconds = 100", false);
+        }
+        finally { DisposeConfig(config); }
+    }
+
+    private static void DetailedProfilingSwitch()
+    {
+        string path = PathFor("detailed-switch");
+        const string oldHelp = "# Record detailed loading times and observe 10 seconds after loading.";
+        File.WriteAllText(path, "[General]\n" + oldHelp +
+            "\nProfilingEnabled = false\nModCallbackProfilingEnabled = false\n");
+        int notices = 0;
+        object config = NewConfig(path, _ => Interlocked.Increment(ref notices));
+        try
+        {
+            UiSet(config, "EnsureModEntries", (object)null);
+            string generated = File.ReadAllText(path);
+            Check(!generated.Contains(oldHelp) && generated.Contains("DetailedProfilingEnabled = false\n"),
+                "A prior config retained incorrect help or opted in to diagnostics.");
+            UiSet(config, "SetSettingValue", "General", "DetailedProfilingEnabled", true);
+            Check(notices == 1 && (bool)Invoke(config, "GetSettingValue", "General", "DetailedProfilingEnabled") &&
+                !(bool)Value(Value(config, "StartupSettings"), "DetailedProfilingEnabled"),
+                "Saving the detailed preference should require a restart.");
+        }
+        finally { DisposeConfig(config); }
+
+        config = NewConfig(path);
+        try
+        {
+            object startup = Value(config, "StartupSettings");
+            Check((bool)Value(startup, "DetailedProfilingEnabled") && !(bool)Value(startup, "ProfilingEnabled") &&
+                !(bool)Value(startup, "ModCallbackProfilingEnabled"),
+                "The saved detail preference or one of the independent switches changed on restart.");
+            File.WriteAllText(path, "[General]\nDetailedProfilingEnabled = invalid\nProfilingEnabled = true\n");
+            Reload(config);
+            Check((bool)Value(Snapshot(config), "DetailedProfilingEnabled") && (bool)Value(Snapshot(config), "ProfilingEnabled"),
+                "Invalid detail value lost the previous preference or blocked another edit.");
         }
         finally { DisposeConfig(config); }
     }
@@ -827,6 +865,7 @@ internal static class LogFilteringTests
             object previous = Snapshot(config);
             Action[] invalid = {
                 () => Invoke(config, "SetSettingValue", "General", "ProfilingEnabled", "true"),
+                () => Invoke(config, "SetSettingValue", "General", "DetailedProfilingEnabled", "true"),
                 () => Invoke(config, "SetSettingValue", "General", "ProfilingMode", "Basic"),
                 () => Invoke(config, "SetSettingValue", "General", "JsonReportEnabled", false),
                 () => Invoke(config, "SetSettingValue", "General", "ObservationSeconds", 10f),

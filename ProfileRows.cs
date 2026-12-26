@@ -20,7 +20,8 @@ internal sealed class ProfileRows
 
     internal static string Time(double ms)
     {
-        return Seconds(ms) + " s";
+        if (LoadTimeProfilerPatcher.DetailedProfilingEnabled) return Seconds(ms) + " s";
+        return ms > 0 && ms < 10 ? "<0.01 s" : (ms / 1000d).ToString("F2", CultureInfo.InvariantCulture) + " s";
     }
 
     internal void Line(string value) => _overview.AppendLine(value.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' '));
@@ -35,7 +36,8 @@ internal sealed class ProfileRows
     internal void Ranking(string title, IEnumerable<(string Name, double Ms)> entries)
     {
         bool first = true;
-        foreach (var item in entries.Where(e => e.Ms >= 10).OrderByDescending(e => e.Ms)
+        double minimum = LoadTimeProfilerPatcher.DetailedProfilingEnabled ? 10 : 100;
+        foreach (var item in entries.Where(e => e.Ms >= minimum).OrderByDescending(e => e.Ms)
                      .ThenBy(e => e.Name, StringComparer.Ordinal).Take(10))
         {
             if (first) _overview.AppendLine().Append('[').Append(title).AppendLine("]");

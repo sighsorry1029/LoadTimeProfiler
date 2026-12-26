@@ -67,8 +67,10 @@ internal static class ConfigManagerIntegration
                     () => configuration.GetSettingValue(section, key),
                     value => configuration.SetSettingValue(section, key, value));
 
-            AddSetting("General", "ProfilingEnabled", "Record detailed loading times and observe 10 seconds after loading. " +
+            AddSetting("General", "ProfilingEnabled", "Record startup and world loading times. " +
                 "Disabling timing leaves other settings in effect. Restart required.", typeof(bool), true);
+            AddSetting("General", "DetailedProfilingEnabled", "Add diagnostic tables to the same report and observe 10 seconds after loading. " +
+                "Extra measurements can slow loading. Requires ProfilingEnabled. Restart required.", typeof(bool), false);
             AddSetting("General", "ModCallbackProfilingEnabled", "Time individual mod callbacks on ObjectDB.Awake and ZNetScene.Awake. " +
                 "Turn off to reduce first-load overhead while keeping other timings. Requires profiling. Restart required.", typeof(bool), true);
             AddSetting("General", "TypeLookupCacheEnabled", "Index type names during startup and world loading. Restart required.",

@@ -107,6 +107,7 @@ internal static class ChainloaderProfiler
             Add(Initializations, state.Identity.Key, state.Identity, elapsed);
         }
 
+        if (!LoadTimeProfilerPatcher.DetailedProfilingEnabled) return;
         long setupStarted = Stopwatch.GetTimestamp();
         try
         {
@@ -136,6 +137,7 @@ internal static class ChainloaderProfiler
         }
 
         rows.Ranking("Plugin initialization", initializations.Select(t => (t.Identity.DisplayName, t.ElapsedMilliseconds)));
+        if (!LoadTimeProfilerPatcher.DetailedProfilingEnabled) return;
         rows.Ranking("Plugin Start", starts.Select(t => (t.Identity.DisplayName, t.ElapsedMilliseconds)));
         double initializationTotal = initializations.Sum(value => value.ElapsedMilliseconds);
         double chainloaderRemainder = Math.Max(0d, chainloaderMilliseconds - initializationTotal);

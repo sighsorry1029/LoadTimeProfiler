@@ -41,17 +41,14 @@ internal static class RegressionTests
         Run("explicit save remains immediate", ExplicitSave);
         Run("stale save completion preserves newer writes", StaleSaveCompletion);
         Run("skipped original preserves pending writes", SkippedSaveCompletion);
-        Run("plugin Start instrumentation is installed once", StartInstrumentation);
+        Run("default reports keep failure details and skip extra hooks", StandardReport);
+        Run("standard timing precision and rankings", () => HeaderAndRanking(false));
         Run("unrelated lifecycle exit preserves deep scope", UnrelatedLifecycle);
         Run("nested deep scope preserves outer callback", NestedDeepScope);
         Run("recursive deep scope preserves outer callback", () => AssertNestedScope(DeepTarget));
         Run("mismatched tracked exit still clears corrupt scope", MismatchedDeepScope);
         Run("direct entry, duplicate entry, failure and retry", EntryBoundaries);
-        Run("ServerSync receive, nested work, exceptions and reconnect", ConnectionSync);
-        Run("second units and display precision", TimingUnits);
-        Run("bounded rankings and latest totals preserve earlier reports", HeaderAndRanking);
-        Run("tabular reports and stale work", WorkReports);
-        Run("temporary PatchAll timing preserves other owners", PatchAllTiming);
+        RunDetailedCases();
         Run("loading type index respects Harmony fallback, late loads and teardown", TypeLookupTests.Run);
         Run("class patches, immediate calls, state and unpatch", BatchTiming);
         Run("first build deferral, inline guard and superseding failures", FirstBuild);
@@ -263,15 +260,69 @@ internal static class RegressionTests
         return (bool)Property(state, "Active") ? (int)Property(state, "Generation") : 0;
     }
 
-    private static void TimingUnits()
+    private static void StandardReport()
     {
-        string Format(double ms) => (string)Call("ProfileRows", "Time", ms);
-        Check(Format(0.875d) == "0.000875 s", "unexpected sub-centisecond display");
-        Check(Format(64567.89d) == "64.567890 s", "duration switched units");
+        Call("ProfilerLog", "Initialize");
+        string log = (string)T("ProfilerLog").GetProperty("FilePath", Any).GetValue(null);
+        try
+        {
+            Call("TimelineProfiler", "BeginConnection", "standard fixture", true);
+            Check(ActiveConnection() != 0 && Token() == 0 &&
+                  !(bool)Call("WorkTiming", "Record", 1L, "fixture", "test", 1d, "ok"),
+                "Standard profiling published a detailed work session.");
+            var connect = typeof(ZNet).GetMethod("ClientConnect", Any);
+            Call("LifecyclePatches", "Enter", connect, Array.Empty<object>());
+            Call("LifecyclePatches", "Exit", connect, null);
+            var rpc = typeof(ServerSync.ConfigSync).GetMethod("RPC_FromServerConfigSync", Any);
+            Check(Harmony.GetPatchInfo(rpc)?.Owners.Contains("sighsorry.LoadTimeProfiler.loading-work") != true,
+                "Standard profiling installed ServerSync timing.");
+            Call("TimelineProfiler", "AbortConnection", "fixture rejection");
+        }
+        finally
+        {
+            Call("TimelineProfiler", "CancelConnection", "cleanup");
+            Call("ProfilerLog", "DisposeWriter");
+        }
+        string text = File.ReadAllText(log);
+        Check(text.Contains("[Stages]") && text.Contains("Reason: fixture rejection") &&
+              text.Contains("Failure detected after ") && text.Contains("Return took "),
+            "Standard report lost failure timing or the stage summary.");
+        Check(!text.Contains("[summary]") && !text.Contains("\t"), "Standard report included detailed tables.");
     }
 
-    private static void HeaderAndRanking()
+    private static void RunDetailedCases()
     {
+        string path = Path.Combine(scratch, "detailed.cfg");
+        File.WriteAllText(path, "[General]\nDetailedProfilingEnabled = true\nTypeLookupCacheEnabled = false\n");
+        Action<string> ignore = _ => { };
+        using (var config = (IDisposable)Create(T("ModConfiguration"), path, ignore, ignore))
+        {
+            Set("LoadTimeProfilerPatcher", "_configuration", config);
+            try
+            {
+                Feature("ProfilingEnabled", false);
+                Run("profiling off overrides detailed mode", () =>
+                {
+                    Check(!(bool)T("LoadTimeProfilerPatcher").GetProperty("DetailedProfilingEnabled", Any).GetValue(null) &&
+                          !(bool)Call("TimelineProfiler", "BeginConnection", "disabled", true) && Token() == 0,
+                        "Detailed profiling overrode the master switch.");
+                });
+                Feature("ProfilingEnabled", true);
+                Run("plugin Start instrumentation is installed once", StartInstrumentation);
+                Run("ServerSync receive, nested work, exceptions and reconnect", ConnectionSync);
+                Run("detailed precision, rankings and latest totals", () => HeaderAndRanking(true));
+                Run("tabular reports and stale work", WorkReports);
+                Run("temporary PatchAll timing preserves other owners", PatchAllTiming);
+            }
+            finally { Set("LoadTimeProfilerPatcher", "_configuration", null); }
+        }
+    }
+
+    private static void HeaderAndRanking(bool detailed)
+    {
+        string Format(double ms) => (string)Call("ProfileRows", "Time", ms);
+        Check(Format(0.875d) == (detailed ? "0.000875 s" : "<0.01 s"), "unexpected sub-centisecond display");
+        Check(Format(64567.89d) == (detailed ? "64.567890 s" : "64.57 s"), "unexpected display precision");
         Feature("IsDedicatedServer", false);
         Call("ProfilerLog", "Initialize");
         string log = (string)T("ProfilerLog").GetProperty("FilePath", Any).GetValue(null);
@@ -284,7 +335,8 @@ internal static class RegressionTests
             object rows = Create(T("ProfileRows"), connection, 1);
             var samples = Enumerable.Range(1, 12).Select(i => ("plugin-" + i.ToString("D2"), 100d * i)).ToArray();
             Invoke(rows, "Ranking", "Ranking fixture", samples);
-            Invoke(rows, "Ranking", "Boundary fixture", new[] { ("included", 10d), ("tiny", 9.999d) });
+            double cutoff = detailed ? 10d : 100d;
+            Invoke(rows, "Ranking", "Boundary fixture", new[] { ("included", cutoff), ("tiny", cutoff - 0.001d) });
             Invoke(rows, "Line", "Unicode fixture \uD55C\uAE00");
             Invoke(rows, "Write");
             Call("ProfilerLog", "UpdateTotal", connection, 3, "1.00 s");
@@ -293,6 +345,8 @@ internal static class RegressionTests
         }
         finally { Call("ProfilerLog", "DisposeWriter"); }
         string[] lines = File.ReadAllLines(log);
+        Check(lines.Contains("Report format: 2") == detailed && lines.Contains("Build: Detailed") == detailed,
+            "Report header does not match the selected mode.");
         Check(lines.Single(l => l.StartsWith("Start to Lobby")).TrimEnd().EndsWith("42.23 s") &&
             lines.Single(l => l.StartsWith("Lobby to World (latest)")).TrimEnd().EndsWith("1.00 s"),
             "latest totals missing, stale or overwritten");

@@ -86,7 +86,7 @@ internal static class StartupAcceleration
         if (_scopeActive && !LoadTimeProfilerPatcher.IsDedicatedServer &&
             RuntimeHookInstaller.IsStartupCompletionHookActive())
             ConfigListenerIndex.Begin();
-        HarmonyBuilds.Begin(LoadTimeProfilerPatcher.ProfilingEnabled, LoadTimeProfilerPatcher.HarmonyBatchingEnabled);
+        HarmonyBuilds.Begin(LoadTimeProfilerPatcher.DetailedProfilingEnabled, LoadTimeProfilerPatcher.HarmonyBatchingEnabled);
     }
 
     internal static void BeginChainloader()

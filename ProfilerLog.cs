@@ -95,10 +95,14 @@ internal static class ProfilerLog
                 _connectionSlot = LoadTimeProfilerPatcher.IsDedicatedServer ? -1 : ReserveTotal(_writer, "Lobby to World (latest)");
                 _writer.WriteLine();
                 _writer.WriteLine("Stages include waits. Mod times overlap stages. Do not add them to the total.");
-                _writer.WriteLine("Mod lists show up to 10 entries of 0.01 s or more. Callbacks cover ObjectDB and ZNetScene Awake.");
-                _writer.WriteLine("Report format: 2");
-                _writer.WriteLine("Build: Detailed");
-                _writer.WriteLine($"BepInEx: {typeof(BaseUnityPlugin).Assembly.GetName().Version}");
+                bool detailed = LoadTimeProfilerPatcher.DetailedProfilingEnabled;
+                _writer.WriteLine($"Mod lists show up to 10 entries of {(detailed ? "0.01" : "0.10")} s or more. Callbacks cover ObjectDB and ZNetScene Awake.");
+                if (detailed)
+                {
+                    _writer.WriteLine("Report format: 2");
+                    _writer.WriteLine("Build: Detailed");
+                    _writer.WriteLine($"BepInEx: {typeof(BaseUnityPlugin).Assembly.GetName().Version}");
+                }
                 _writer.WriteLine();
             }
             catch (Exception ex)

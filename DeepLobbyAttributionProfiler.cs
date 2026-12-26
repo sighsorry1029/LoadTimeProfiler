@@ -195,7 +195,7 @@ internal static class DeepLobbyAttributionProfiler
     {
         if (!Enabled)
         {
-            rows.Fields("deepSetup", ("enabled", false));
+            if (LoadTimeProfilerPatcher.DetailedProfilingEnabled) rows.Fields("deepSetup", ("enabled", false));
             return;
         }
         PluginSnapshot[] plugins;
@@ -207,6 +207,7 @@ internal static class DeepLobbyAttributionProfiler
         }
 
         rows.Ranking("Mod callbacks", plugins.Select(p => (p.Identity.DisplayName, p.TotalMilliseconds)));
+        if (!LoadTimeProfilerPatcher.DetailedProfilingEnabled) return;
         rows.Fields("deepSetup", ("installed", preparation.Installed), ("existing", preparation.AlreadyInstrumented),
             ("skipped", preparation.Skipped), ("failed", preparation.Failed), ("elapsedSeconds", preparation.ElapsedMilliseconds));
         rows.Table("deepPlugin", "exclusiveSeconds", "objectDbSeconds", "zNetSceneSeconds", "count", "firstSeconds", "maxSeconds", "name", "id");

@@ -26,6 +26,8 @@ public static class LoadTimeProfilerPatcher
     internal static ModConfiguration? Configuration => Volatile.Read(ref _configuration);
     internal static ManualLogSource? Log { get; private set; }
     internal static bool ProfilingEnabled { get; private set; } = true;
+    internal static bool DetailedProfilingEnabled =>
+        ProfilingEnabled && Configuration?.StartupSettings.DetailedProfilingEnabled == true;
     internal static bool LocalizationCacheEnabled { get; private set; } = true;
     internal static bool ConfigWriteCoalescingEnabled { get; private set; } = true;
     internal static bool ConfigAutoReloadEnabled { get; private set; }
@@ -180,7 +182,7 @@ public static class LoadTimeProfilerPatcher
 
     private static void Shutdown(object? sender, EventArgs args)
     {
-        Observation.Shutdown();
+        if (DetailedProfilingEnabled) Observation.Shutdown();
         ConfigAutoReload.Dispose();
         ConfigManagerIntegration.Dispose();
         LogFiltering.Disable();

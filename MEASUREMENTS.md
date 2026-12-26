@@ -1,15 +1,15 @@
 # Reading a loading profile
 
-Set `ProfilingEnabled = true` (the default) under `[General]` to collect a report. Set it to `false` to disable timing. Logging, translation caching, automatic config writes, timeout protection and optional config reload have independent settings. Restart after changes to General.
+Under `[General]`, leave `ProfilingEnabled = true` for a report. Set `DetailedProfilingEnabled = true` to add diagnostics to the same log. The default is `false`. Setting `ProfilingEnabled = false` disables both levels of timing. Logging, translation caching, automatic config writes, timeout protection and optional config reload have independent settings. Restart after changes to General.
 
-If a test build wrote `ProfilingMode`, an explicit valid `ProfilingEnabled` takes precedence. Otherwise `Off` disables timing and either `Basic` or `Detailed` enables profiling. Old `JsonReportEnabled` and `ObservationSeconds` entries are ignored. You can remove those three old keys after setting the switch.
+If a test build wrote `ProfilingMode`, an explicit valid `ProfilingEnabled` takes precedence. Otherwise `Off` disables timing and either `Basic` or `Detailed` enables profiling. Only `DetailedProfilingEnabled` opts into extra probes. Old `JsonReportEnabled` and `ObservationSeconds` entries are ignored.
 
 ## Boundaries
 
 - **Start to Lobby** begins in the preloader patch callback. It excludes process creation and earlier bootstrap work. It ends when `FejdStartup.Start` returns. Intro playback and menu input can continue afterward.
 - **Lobby to World** starts at `TransitionToMainScene`. A direct call to `LoadMainScene` starts a session only if none is running. Compare matching entry points. The total ends at the return of `Game.SpawnPlayer`.
 - **Server Startup** ends at `ZNet.OnGenerationFinished`. Dedicated servers have no local player readiness check.
-- **Additional measurements** use the same clock. On a client or local host, readiness is the first sample at or after spawn with both a local player and a heightmap at that position. Input, remote synchronization and delayed mod work may still be pending. The profiler samples for 10 seconds after successful spawn or dedicated server startup. It reports the longest gap between consecutive full frame samples, including waits and unrelated work. A stalled frame may end the observation late. Readiness must be observed within the window.
+- **Detailed profiling** uses the same clock. On a client or local host, readiness is the first sample at or after spawn with both a local player and a heightmap at that position. Input, remote synchronization and delayed mod work may still be pending. The profiler samples for 10 seconds after successful spawn or dedicated server startup. It reports the longest gap between consecutive full frame samples, including waits and unrelated work. A stalled frame may end the observation late. Readiness must be observed within the window.
 
 Logout, failure and a new connection can end a session early. Keep these outcomes separate from successful runs. The main report can be written a frame or more after the end timestamp. A reconnect can invalidate its callback breakdown. The detailed summary flags this as `detailsCurrent = false`.
 
@@ -19,7 +19,7 @@ The header shows startup and the latest world entry. Each attempt remains in the
 
 Times use seconds. Stages are consecutive intervals between milestones. The five longest intervals of at least 0.01 seconds appear separately. Other covers the rest. Percentages use the unrounded session total and may not add to 100 after rounding. A positive share that would round to zero appears as <1%.
 
-The mod rankings show up to ten entries per group, each at least 0.01 seconds. Initialization covers construction, Awake and OnEnable. Start measures eligible declared methods. Mod callbacks cover measured synchronous Harmony callbacks on ObjectDB.Awake and ZNetScene.Awake. A missing entry can fall below the cutoff or outside these paths. Removing a mod will not necessarily save the displayed time.
+The mod rankings show up to ten entries per group. The minimum is 0.10 seconds in standard reports and 0.01 seconds in detailed reports. Initialization covers construction, Awake and OnEnable. Detailed profiling also times eligible declared Start methods. Mod callbacks cover measured synchronous Harmony callbacks on ObjectDB.Awake and ZNetScene.Awake. A missing entry can fall below the cutoff or outside these paths. Removing a mod will not necessarily save the displayed time.
 
 ## Update and asset timing
 
@@ -31,7 +31,7 @@ The mod rankings show up to ten entries per group, each at least 0.01 seconds. I
 
 ## Detailed measurements
 
-Both build configurations on `codex/detailed-profiling` add full tables, selected reference probes and a bounded observation period. They show six decimal places in seconds. Display precision does not guarantee clock accuracy. The same profiling switch controls both builds.
+In both Debug and Release, `DetailedProfilingEnabled` adds full tables, selected reference probes and a bounded observation period. Standard reports show seconds to two decimal places and detailed reports show six. Display precision does not guarantee clock accuracy. Keep the mode fixed across comparisons.
 
 Elapsed time includes waiting, JIT compilation, garbage collection and instrumentation. Do not sum nested rows or subtract setup costs to predict an uninstrumented run.
 
@@ -110,7 +110,7 @@ Keep the world, role, entry, mod versions, logging and accelerator settings matc
 
 ## Optional work reporting
 
-The optional work reporting API belongs to this branch. Check for it before registering an integration. API durations remain in milliseconds. Other mods can provide their own cache or generation measurements without a required dependency. Look up the already loaded patcher assembly once and cache delegates to the public static members of `LoadTimeProfiler.WorkTiming`. Skip reporting if either signature is unavailable. Do not load another copy of the patcher.
+The optional work reporting API accepts measurements only during a detailed session. In standard mode or with profiling off, `CurrentSession` returns zero and `Record` returns false. API durations remain in milliseconds. Other mods can provide their own cache or generation measurements without a required dependency. Look up the already loaded patcher assembly once and cache delegates to the public static members of `LoadTimeProfiler.WorkTiming`. Skip reporting if either signature is unavailable. Do not load another copy of the patcher.
 
 ```csharp
 // readSession is Func<long> bound to the CurrentSession getter.
