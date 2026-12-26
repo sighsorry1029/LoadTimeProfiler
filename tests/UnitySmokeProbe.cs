@@ -196,10 +196,23 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
                       !startupReport.Contains("[work]") && !startupReport.Contains("\t")));
             if (startupReport == null) yield break;
             CheckLoadingWork(product, (SmokePluginA)fixtureA.Instance);
-            // The detailed header's latest connection slot changes on cancellation.
+            // The header's latest connection slot changes on cancellation.
             startupReport = ReadSharedText(reportPath);
         }
-        else Record("disabled profiling creates no text or JSON report", NoReports());
+        else
+        {
+            // Without a report there is no wait for FejdStartup.Start above.
+            // The name hooks legitimately target UnityEngine.Object until its return.
+            if (startupFeaturesEnabled)
+            {
+                FieldInfo scope = AccessTools.DeclaredField(product.GetType("LoadTimeProfiler.ObjectNameCache", true), "_scope");
+                float deadline = Time.realtimeSinceStartup + 20f;
+                while (scope.GetValue(null) != null && Time.realtimeSinceStartup < deadline)
+                    yield return new WaitForSecondsRealtime(0.25f);
+                Record("object names: startup scope ends with profiling disabled", scope.GetValue(null) == null);
+            }
+            Record("disabled profiling creates no text or JSON report", NoReports());
+        }
         var start = AccessTools.DeclaredMethod(typeof(UnitySmokeProbe), "Start");
         Record("per-plugin Start instrumentation follows the effective detail level",
             (Harmony.GetPatchInfo(start)?.Owners.Contains("sighsorry.LoadTimeProfiler.plugin-start") == true) == DetailedEnabled);
@@ -1025,9 +1038,14 @@ public sealed class UnitySmokeProbe : BaseUnityPlugin
         return entry.GetType().GetMethod("Get", BindingFlags.Public | BindingFlags.Instance).Invoke(entry, null);
     }
 
-    private static void EntrySet(object entry, object value)
+    private void EntrySet(object entry, object value)
     {
         entry.GetType().GetMethod("Set", BindingFlags.Public | BindingFlags.Instance).Invoke(entry, new object[] { value });
+        // ConfigManager stores setter failures on the entry. Capture them before
+        // the next write can clear them, including failures during setup.
+        object error = entry.GetType().GetProperty("ErrorText", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(entry, null);
+        if (error != null && !Equals(EntryProperty(entry, "ReadOnly"), true))
+            Record("manager: " + EntryProperty(entry, "DispName") + " = " + value + " (" + error + ")", false);
     }
 
     private static string ReadConfigValue(string text, string category, string name)
