@@ -50,7 +50,7 @@ internal static class LifecyclePatches
 
     internal static void BeginWorldLoading()
     {
-        if (LoadTimeProfilerPatcher.VtmProfile) return;
+        if (!LoadTimeProfilerPatcher.AccelerationAllowed) return;
         TypeLookupCache.Begin(world: true);
         if (LoadTimeProfilerPatcher.ObjectNameCacheEnabled) ObjectNameCache.Begin(world: true);
         if (LoadTimeProfilerPatcher.LocalSpawnAccelerationEnabled) LocalSpawn.Begin();

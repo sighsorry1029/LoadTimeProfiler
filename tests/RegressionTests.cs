@@ -82,6 +82,7 @@ internal static class RegressionTests
         Run("StartupAccelerator detection leaves other experiments enabled", PatcherConflict);
         Run("VTM requires isolated runtime, saves and cache", VtmPaths);
         Run("VTM Profile and Fast keep independent role and reporting policies", VtmPolicies);
+        Run("VTM explicit profiling and acceleration combinations on both roles", VtmPresets);
         System.Console.WriteLine(failures == 0 ? "All " + cases + " regression cases passed." : failures + " regression case(s) failed.");
         System.Console.WriteLine("Unity CSV/native lifecycle and multiplayer behavior require in-game validation.");
         return failures == 0 ? 0 : 1;
@@ -155,7 +156,9 @@ internal static class RegressionTests
         {
             Feature("IsDedicatedServer", server);
             Set("RuntimeEntrypoint", "<ChainloaderCompleted>k__BackingField", true);
-            Call(patcher, "ConfigureVtm", true, scratch);
+            var root = Path.Combine(scratch, "GameTest", "runtime", server ? "Server" : "Client");
+            var cache = Path.Combine(scratch, "GameTest", "load-cache", "Client");
+            Call(patcher, "ConfigureVtm", "Profile", null, null, root, scratch);
             CheckCommon();
             Check(Flag("ProfilingEnabled") && !Flag("ObjectNameCacheEnabled") && !Flag("LocalTerrainAccelerationEnabled"),
                 "Profile either missing or optimizing.");
@@ -181,12 +184,70 @@ internal static class RegressionTests
                 Check(Ready() && reader.ReadToEnd().Contains("2.00 s"), "Completed report unreadable.");
             }
             finally { Call("ProfilerLog", "DisposeWriter"); }
-            Call(patcher, "ConfigureVtm", false, null);
+            Call(patcher, "ConfigureVtm", "Fast", null, null, root, null);
             CheckCommon();
             Check(!Ready() && !Flag("ProfilingEnabled") && Flag("ObjectNameCacheEnabled") &&
                   !Flag("LocalTerrainAccelerationEnabled"), "Fast started unintended features.");
-            Call(patcher, "ConfigureVtm", false, scratch);
+            Call(patcher, "ConfigureVtm", "Fast", null, null, root, cache);
             Check(Flag("LocalTerrainAccelerationEnabled") != server, "Terrain acceleration role mismatch.");
+        }
+    }
+
+    private static void VtmPresets()
+    {
+        const string patcher = "LoadTimeProfilerPatcher";
+        bool Flag(string name) => (bool)T(patcher).GetProperty(name, Any).GetValue(null);
+        string Report() => (string)Call(patcher, "VtmReportPath");
+        string cache = Path.Combine(scratch, "GameTest", "load-cache", "Client");
+        foreach (bool server in new[] { false, true })
+        foreach (bool fast in new[] { false, true })
+        foreach (string profile in new[] { "Off", "Standard", "Full" })
+        {
+            bool full = profile == "Full";
+            bool measure = profile != "Off";
+            Feature("IsDedicatedServer", server);
+            string root = Path.Combine(scratch, "GameTest", "runtime", server ? "Server" : "Client");
+            Call(patcher, "ConfigureVtm", fast || !measure ? "Fast" : "Profile", fast ? "Fast" : "Off",
+                profile, root, cache);
+            Check(Flag("VtmProfile") == measure && Flag("ProfilingEnabled") == measure &&
+                  Flag("DetailedProfilingEnabled") == full, "Mismatched measurement " + profile);
+            Check(Flag("AccelerationAllowed") == fast && Flag("ObjectNameCacheEnabled") == fast &&
+                  Flag("LocalTerrainAccelerationEnabled") == (fast && !server) &&
+                  !Flag("HarmonyBatchingEnabled") && !Flag("LocalSpawnAccelerationEnabled"),
+                "Wrong acceleration scope for " + profile);
+            if (!measure)
+            {
+                Check(Report() == "", "Measurement Off exposed an old report.");
+                if (!fast) Call(patcher, "BeginVtmWorld");
+                continue;
+            }
+
+            Call("ProfilerLog", "Initialize");
+            try
+            {
+                object target = Enum.Parse(T("ProfileSession"), server ? "Startup" : "Connection");
+                if (full)
+                {
+                    Call("Observation", "Begin", target, 1, 0d);
+                    Check((bool)Call("WorkTiming", "Record", Token(), "fixture", "vtm-work", 2d, "ok"),
+                        "Full did not collect work.");
+                }
+                Call("ProfilerLog", "UpdateTotal", target, 1, "1.00 s", true);
+                if (full)
+                {
+                    Check(Report() == "", "Full was ready before the observation finished.");
+                    Call("Observation", "Shutdown");
+                }
+                using var reader = new StreamReader(File.Open(Report(), FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                string text = reader.ReadToEnd();
+                Check(text.Contains("1.00 s") && text.Contains("Build: Detailed") == full &&
+                      text.Contains("vtm-work") == full, "Wrong VTM report contents for " + profile);
+            }
+            finally
+            {
+                Call("Observation", "Shutdown");
+                Call("ProfilerLog", "DisposeWriter");
+            }
         }
     }
 

@@ -29,7 +29,7 @@ public static class RuntimeEntrypoint
                     (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000d / System.Diagnostics.Stopwatch.Frequency, "setup");
             }
 
-            if (!LoadTimeProfilerPatcher.VtmProfile)
+            if (LoadTimeProfilerPatcher.AccelerationAllowed)
             {
                 StartupAcceleration.InstallBeforeChainloader();
                 ConnectionStability.InstallBeforeChainloader();
@@ -43,7 +43,8 @@ public static class RuntimeEntrypoint
                 ChainloaderProfiler.BeginChainloader();
             }
 
-            if (!LoadTimeProfilerPatcher.VtmProfile) StartupAcceleration.BeginLoadHooks();
+            if (LoadTimeProfilerPatcher.AccelerationAllowed) StartupAcceleration.BeginLoadHooks();
+            else if (detailed) HarmonyBuilds.Begin(measure: true, batch: false);
             _chainloaderStarted = true;
         }
         catch (Exception ex)

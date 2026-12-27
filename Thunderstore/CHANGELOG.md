@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.9
+
+- Valheim Test Manager can now run `Standard` or `Full` profiling with `Fast` loading enabled. Older launchers that select a single mode keep their existing behavior.
+- In `Full` mode, the profiler waits for the 10-second follow-up to finish before marking the report ready for Valheim Test Manager. The follow-up stays outside the loading total.
+
 ## 1.3.8
 
 - Choose `Standard` for loading summaries, `Detailed` for extra per-mod timings and a 10-second follow-up, or `Off` to stop profiling. Loading optimizations and log filtering work independently of profiling.
