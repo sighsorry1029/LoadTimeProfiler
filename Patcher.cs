@@ -14,7 +14,7 @@ namespace LoadTimeProfiler;
 public static class LoadTimeProfilerPatcher
 {
     internal const string ModName = "LoadTimeProfiler";
-    internal const string ModVersion = "1.3.9";
+    internal const string ModVersion = "1.3.10";
     internal const string Author = "sighsorry";
     internal const string ModGUID = Author + ".LoadTimeProfiler";
     internal const string ConfigFileName = ModGUID + ".cfg";
@@ -26,8 +26,12 @@ public static class LoadTimeProfilerPatcher
     internal static ModConfiguration? Configuration => Volatile.Read(ref _configuration);
     internal static ManualLogSource? Log { get; private set; }
     internal static bool ProfilingEnabled { get; private set; } = true;
+#if DEBUG
     internal static bool DetailedProfilingEnabled =>
         ProfilingEnabled && (_vtmProfiling ?? Configuration?.StartupSettings.Profiling) == ProfilingMode.Detailed;
+#else
+    internal static bool DetailedProfilingEnabled => ProfilingEnabled && Configuration?.StartupSettings.DetailedProfilingEnabled == true;
+#endif
     internal static bool LocalizationCacheEnabled { get; private set; } = true;
     internal static bool ConfigWriteCoalescingEnabled { get; private set; } = true;
     internal static bool ConfigAutoReloadEnabled { get; private set; }
@@ -39,6 +43,8 @@ public static class LoadTimeProfilerPatcher
     internal static bool ObjectNameCacheEnabled => (_experiments & ExperimentalOptimizations.ObjectNames) != 0;
     internal static bool LocalSpawnAccelerationEnabled => !IsDedicatedServer && (_experiments & ExperimentalOptimizations.LocalSpawn) != 0;
     internal static bool LocalTerrainAccelerationEnabled => !IsDedicatedServer && (_experiments & ExperimentalOptimizations.LocalTerrain) != 0;
+
+#if DEBUG
     private static ProfilingMode? _vtmProfiling;
     internal static bool VtmProfile => _vtmProfiling.HasValue && ProfilingEnabled;
     internal static bool VtmFast { get; private set; }
@@ -123,6 +129,7 @@ public static class LoadTimeProfilerPatcher
         LogInfo($"VTM mode={mode} profiling={profile} optimizations={_experiments} acceleration={acceleration}.");
     }
 
+#endif
     // BepInEx calls this before Cecil processing. Do not resolve Unity/game types here.
     public static void Initialize()
     {
@@ -130,6 +137,7 @@ public static class LoadTimeProfilerPatcher
         string processName = Paths.ProcessName ?? string.Empty;
         IsDedicatedServer = processName.IndexOf("valheim_server", StringComparison.OrdinalIgnoreCase) >= 0;
         AttachBepInExLogger();
+#if DEBUG
         string? mode = Environment.GetEnvironmentVariable("VTM_LOAD_MODE");
         if (mode is "Profile" or "Fast" && IsVtmRun(Paths.GameRootPath, Environment.GetCommandLineArgs(), IsDedicatedServer))
         {
@@ -139,6 +147,7 @@ public static class LoadTimeProfilerPatcher
             // No cfg creation, backup, filtering, file watchers or ConfigManager registration.
             return;
         }
+#endif
         try
         {
             ModConfiguration configuration = new(
@@ -182,7 +191,9 @@ public static class LoadTimeProfilerPatcher
 
     public static void Patch(AssemblyDefinition assembly)
     {
+#if DEBUG
         if (!ProfilingEnabled && !AccelerationAllowed) return;
+#endif
         TimelineProfiler.CapturePatcherStart();
         try { InjectRuntimeEntrypoint(assembly); }
         catch (Exception ex) { LogError("Could not inject runtime entrypoint: " + ex); }

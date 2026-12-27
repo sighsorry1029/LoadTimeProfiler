@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.10
+
+- Removed development-only test hooks from the distributed patcher. Loading optimizations, profiling modes and existing settings are unchanged.
+
 ## 1.3.9
 
 - Valheim Test Manager can now run `Standard` or `Full` profiling with `Fast` loading enabled. Older launchers that select a single mode keep their existing behavior.

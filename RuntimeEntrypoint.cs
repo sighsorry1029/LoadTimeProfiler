@@ -7,7 +7,9 @@ namespace LoadTimeProfiler;
 public static class RuntimeEntrypoint
 {
     private static bool _chainloaderStarted;
+#if DEBUG
     internal static bool ChainloaderCompleted { get; private set; }
+#endif
 
     public static void BeforeChainloaderStart()
     {
@@ -29,7 +31,9 @@ public static class RuntimeEntrypoint
                     (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000d / System.Diagnostics.Stopwatch.Frequency, "setup");
             }
 
+#if DEBUG
             if (LoadTimeProfilerPatcher.AccelerationAllowed)
+#endif
             {
                 StartupAcceleration.InstallBeforeChainloader();
                 ConnectionStability.InstallBeforeChainloader();
@@ -43,8 +47,14 @@ public static class RuntimeEntrypoint
                 ChainloaderProfiler.BeginChainloader();
             }
 
-            if (LoadTimeProfilerPatcher.AccelerationAllowed) StartupAcceleration.BeginLoadHooks();
-            else if (detailed) HarmonyBuilds.Begin(measure: true, batch: false);
+#if DEBUG
+            if (!LoadTimeProfilerPatcher.AccelerationAllowed)
+            {
+                if (detailed) HarmonyBuilds.Begin(measure: true, batch: false);
+            }
+            else
+#endif
+                StartupAcceleration.BeginLoadHooks();
             _chainloaderStarted = true;
         }
         catch (Exception ex)
@@ -130,7 +140,9 @@ public static class RuntimeEntrypoint
             RuntimeHookInstaller.RemovePluginConstructionHook();
         }
 
+#if DEBUG
         ChainloaderCompleted = true;
+#endif
         if (LoadTimeProfilerPatcher.DetailedProfilingEnabled)
         {
             try { ReferenceProbes.Install(); }

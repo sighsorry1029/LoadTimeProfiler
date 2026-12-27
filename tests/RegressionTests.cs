@@ -80,9 +80,26 @@ internal static class RegressionTests
         Run("LocalizeKey stale capture and alias bypass", LocalizeKeyMutation);
         Run("registered plugin GUIDs yield only overlapping features before Awake", PluginConflicts);
         Run("StartupAccelerator detection leaves other experiments enabled", PatcherConflict);
-        Run("VTM requires isolated runtime, saves and cache", VtmPaths);
-        Run("VTM Profile and Fast keep independent role and reporting policies", VtmPolicies);
-        Run("VTM explicit profiling and acceleration combinations on both roles", VtmPresets);
+        // A standalone -AssemblyPath can point outside bin/Debug or bin/Release.
+        bool debug = args.Length < 5 || args[4] == "Auto"
+            ? product.GetCustomAttribute<System.Diagnostics.DebuggableAttribute>()?.IsJITOptimizerDisabled == true
+            : args[4].Equals("Debug", StringComparison.OrdinalIgnoreCase);
+        if (!debug)
+        {
+            Run("release omits test entry points and session state", () =>
+            {
+                foreach (var type in new[] { T("LoadTimeProfilerPatcher"), T("ProfilerLog") })
+                    foreach (var member in type.GetMembers(Any))
+                        Check(member.Name.IndexOf("Vtm", StringComparison.OrdinalIgnoreCase) < 0,
+                            "Test member in release: " + member.Name);
+            });
+        }
+        else
+        {
+            Run("VTM requires isolated runtime, saves and cache", VtmPaths);
+            Run("VTM Profile and Fast keep independent role and reporting policies", VtmPolicies);
+            Run("VTM explicit profiling and acceleration combinations on both roles", VtmPresets);
+        }
         System.Console.WriteLine(failures == 0 ? "All " + cases + " regression cases passed." : failures + " regression case(s) failed.");
         System.Console.WriteLine("Unity CSV/native lifecycle and multiplayer behavior require in-game validation.");
         return failures == 0 ? 0 : 1;

@@ -437,20 +437,19 @@ internal sealed class BiomePointCache
                 gen.GetType() != typeof(WorldGenerator)) return null;
             var lookup = AccessTools.DeclaredField(noise.GetType(), "m_cellularNoiseLookup");
             if (lookup == null || lookup.GetValue(noise) != null) return null;
-            // A VTM client can reuse only the test cache. The identity checks
-            // below remain identical to the ordinary per-save implementation.
-            var isolated = LoadTimeProfilerPatcher.VtmTerrainCacheRoot;
-            var root = isolated ?? ValheimUtils::Utils.GetSaveDataPath(ValheimUtils::FileHelpers.FileSource.Local);
-            if (string.IsNullOrWhiteSpace(root)) return null;
-            var cache = new BiomePointCache(root, Key(world, gen, noise));
-            if (isolated != null)
+#if DEBUG
+            if (LoadTimeProfilerPatcher.VtmTerrainCacheRoot is string isolated)
             {
+                var cache = new BiomePointCache(isolated, Key(world, gen, noise));
                 var file = new FileInfo(cache._path);
                 if (file.Exists && (file.Attributes & FileAttributes.ReparsePoint) != 0) return null;
                 for (var dir = file.Directory; dir != null; dir = dir.Parent)
                     if (dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+                return cache;
             }
-            return cache;
+#endif
+            var root = ValheimUtils::Utils.GetSaveDataPath(ValheimUtils::FileHelpers.FileSource.Local);
+            return string.IsNullOrWhiteSpace(root) ? null : new BiomePointCache(root, Key(world, gen, noise));
         }
         catch (Exception ex)
         {

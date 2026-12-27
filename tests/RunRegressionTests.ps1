@@ -27,6 +27,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not evaluate project references.' }
     $referencePaths = ($propertyJson -join [Environment]::NewLine | ConvertFrom-Json).Properties
 
+    $expectedBuild = $Configuration
+    if ($AssemblyPath -and !$PSBoundParameters.ContainsKey('Configuration')) { $expectedBuild = 'Auto' }
     if (-not $AssemblyPath) {
         & dotnet msbuild $projectPath -nologo -t:Rebuild "-p:Configuration=$Configuration" '-p:CopyOutputDLLPath=' '-p:SkipReleasePackage=true' "-p:OutputPath=$testDirectory/bin/" "-p:IntermediateOutputPath=$testDirectory/obj/" -v:minimal
         if ($LASTEXITCODE -ne 0) { throw 'Product build failed.' }
@@ -62,7 +64,7 @@ try {
     # Downloaded BepInEx dependencies may retain a zone marker. This applies only
     # to the disposable test executable; no game or machine configuration changes.
     [IO.File]::WriteAllText("$executable.config", '<configuration><runtime><loadFromRemoteSources enabled="true" /></runtime></configuration>')
-    & $executable $AssemblyPath $bepInExCore $referencePaths.CorlibPath $testDirectory 2>&1 | Tee-Object -FilePath (Join-Path $testRun.Path stdout.txt)
+    & $executable $AssemblyPath $bepInExCore $referencePaths.CorlibPath $testDirectory $expectedBuild 2>&1 | Tee-Object -FilePath (Join-Path $testRun.Path stdout.txt)
     if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed. See individual failures above.' }
     $testRun.Failure = $null
 } catch {
